@@ -13,6 +13,7 @@ import { normalizeBatchId, type PinStore } from './store.js';
 import { ALL_SCOPES, HandsHub } from './hands/hub.js';
 import { handleHandsRequest, isLocalRequest } from './hands/routes.js';
 import { handsToolsVisible, registerHandsTools } from './hands/tools.js';
+import { createDiagnosticLogger, safeUrlHost, sanitizePathname, type DiagnosticLogger } from './logger.js';
 import type {
   BoundingBox,
   CaptureRecord,
@@ -76,7 +77,10 @@ function placeOnPicture(pin: PinRecord, capture: CaptureRecord): BoundingBox | u
 async function fetchTargetsFromWebhook(
   targetsUrl: string,
   targetsToken?: string,
+  logger?: DiagnosticLogger,
 ): Promise<TargetsResponse & { wantsPictures?: boolean }> {
+  const startedAt = Date.now();
+  const host = safeUrlHost(targetsUrl);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TARGETS_FETCH_TIMEOUT_MS);
 
@@ -96,6 +100,12 @@ async function fetchTargetsFromWebhook(
 
     if (!res.ok) {
       await res.body?.cancel().catch(() => undefined);
+      logger?.warn('targets', 'fetch.error', {
+        host,
+        status: res.status,
+        reason: 'http_error',
+        ms: Date.now() - startedAt,
+      });
       return {
         enabled: true,
         targets: [],
@@ -106,6 +116,12 @@ async function fetchTargetsFromWebhook(
     const parsed = (await res.json()) as unknown;
     const targets = sanitizeTargetList(parsed);
     if (!targets) {
+      logger?.warn('targets', 'fetch.error', {
+        host,
+        status: res.status,
+        reason: 'invalid_payload',
+        ms: Date.now() - startedAt,
+      });
       return {
         enabled: true,
         targets: [],
@@ -116,9 +132,22 @@ async function fetchTargetsFromWebhook(
     const accepts = (parsed as { accepts?: unknown }).accepts;
     // A picture never crosses a network in the clear.
     const safe = targetsUrl.startsWith('https:') || isLocalhostOrigin(targetsUrl);
-    return { enabled: true, targets, wantsPictures: safe && Array.isArray(accepts) && accepts.includes('pictures') };
+    const wantsPictures = safe && Array.isArray(accepts) && accepts.includes('pictures');
+    logger?.info('targets', 'fetch.ok', {
+      host,
+      status: res.status,
+      targetCount: targets.length,
+      wantsPictures,
+      ms: Date.now() - startedAt,
+    });
+    return { enabled: true, targets, wantsPictures };
   } catch (err: unknown) {
     const isAbort = err instanceof Error && err.name === 'AbortError';
+    logger?.warn('targets', 'fetch.error', {
+      host,
+      reason: isAbort ? 'timeout' : 'network_error',
+      ms: Date.now() - startedAt,
+    });
     return {
       enabled: true,
       targets: [],
@@ -154,7 +183,11 @@ async function dispatchBatchToWebhook(
   targetsUrl: string,
   targetsToken: string | undefined,
   payload: DispatchWebhookPayload,
+  logger?: DiagnosticLogger,
 ): Promise<DispatchResult> {
+  const startedAt = Date.now();
+  const host = safeUrlHost(targetsUrl);
+  const hasPictures = Boolean(payload.pictures?.length);
   const controller = new AbortController();
   const timer = setTimeout(
     () => controller.abort(),
@@ -180,6 +213,16 @@ async function dispatchBatchToWebhook(
     if (!res.ok) {
       const text = await res.text().catch(() => '');
       const reason = reasonIn(text);
+      logger?.warn('dispatch', 'post.error', {
+        host,
+        status: res.status,
+        batchId: payload.batchId,
+        pinCount: payload.pinCount,
+        hasPictures,
+        reason: 'http_error',
+        hasWebhookReason: Boolean(reason),
+        ms: Date.now() - startedAt,
+      });
       if (reason) {
         return { dispatched: false, dispatchError: `Dispatch webhook returned HTTP ${res.status}`, dispatchReason: reason };
       }
@@ -202,12 +245,29 @@ async function dispatchBatchToWebhook(
       // 2xx with empty/non-JSON body is fine
     }
 
+    logger?.info('dispatch', 'post.ok', {
+      host,
+      status: res.status,
+      batchId: payload.batchId,
+      pinCount: payload.pinCount,
+      hasPictures,
+      ms: Date.now() - startedAt,
+    });
+
     return {
       dispatched: true,
       ...(resolvedTargetName ? { targetName: resolvedTargetName } : {}),
     };
   } catch (err: unknown) {
     const isAbort = err instanceof Error && err.name === 'AbortError';
+    logger?.warn('dispatch', 'post.error', {
+      host,
+      batchId: payload.batchId,
+      pinCount: payload.pinCount,
+      hasPictures,
+      reason: isAbort ? 'timeout' : 'network_error',
+      ms: Date.now() - startedAt,
+    });
     return {
       dispatched: false,
       dispatchError: isAbort
@@ -253,6 +313,7 @@ export interface StartBridgeOptions {
   targetsToken?: string;
   /** Gives the port up to a daemon that asks for it, once the answer is sent. An agent's session has this, a daemon doesn't. */
   stepAside?: () => void;
+  logger?: DiagnosticLogger;
 }
 
 export function isExtensionOrigin(origin: string | undefined): boolean {
@@ -422,13 +483,16 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
   // Unknown until the webhook has listed its targets.
   let webhookWantsPictures: boolean | undefined;
   const activeTransports = new Set<StreamableHTTPServerTransport>();
-  const hands = new HandsHub(store.paths.baseDir);
+  const logger = options.logger ?? createDiagnosticLogger(store.paths.baseDir);
+  const hands = new HandsHub(store.paths.baseDir, logger);
   /** Another one on the same port has none of this one's sessions. */
   const bridgeId = crypto.randomUUID();
   // Hands answers only this machine unless the user allows paired devices.
   const publicMode = Boolean(options.publicUrl) || !['127.0.0.1', 'localhost', '::1'].includes(host);
 
   const server = http.createServer(async (req, res) => {
+    const startedAt = Date.now();
+    const method = req.method || 'GET';
     const addr = server.address();
     const actualPort = typeof addr === 'object' && addr ? addr.port : options.port;
     const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
@@ -436,10 +500,28 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
     try {
       reqUrl = new URL(req.url || '/', `http://${host}:${actualPort}`);
     } catch {
+      logger.warn('http', 'request', { method, path: '/', status: 400, reason: 'invalid_target', ms: Date.now() - startedAt });
       sendJson(res, 400, { ok: false, error: 'Invalid request target' });
       return;
     }
     const pathname = reqUrl.pathname;
+    const safePath = sanitizePathname(pathname);
+    res.once('finish', () => {
+      const status = res.statusCode;
+      const level = status >= 500
+        ? 'error'
+        : status >= 400
+          ? 'warn'
+          : status === 204 && safePath === '/v1/hands/executor/poll'
+            ? 'debug'
+            : 'info';
+      logger.write(level, 'http', 'request', {
+        method,
+        path: safePath,
+        status,
+        ms: Date.now() - startedAt,
+      });
+    });
     const bridgeUrl = `http://${host}:${actualPort}`;
 
     if (pathname.startsWith('/v1/hands/')) {
@@ -447,6 +529,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
         hub: hands, store, publicMode, isDevice: (provided) => Boolean(authenticateDevice(provided)),
         verifyAdmin: (provided) => verifyToken(token, provided),
         redeemHandsLink: (nonce) => pairing.redeemHandsNonce(nonce),
+        logger,
       });
       return;
     }
@@ -521,6 +604,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
       // Only a configured bridge origin is trusted, never a URL supplied in chat.
       const checkPairOrigin = (o?: string) => isAllowedPairRedeemOrigin(o, actualPort) || (!!o && o === publicOrigin);
       if (origin !== undefined && !checkPairOrigin(origin)) {
+        logger.warn('auth', 'origin_refused', { path: safePath, hasOrigin: true });
         res.statusCode = 403;
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         res.end(JSON.stringify({ ok: false, error: 'Origin not allowed for pairing' }));
@@ -544,6 +628,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
           const now = Date.now();
           tailscaleAttempts = tailscaleAttempts.filter(time => now - time < 60_000);
           if (tailscaleAttempts.length >= 20) {
+            logger.warn('pairing', 'tailscale.rejected', { status: 429, reason: 'rate_limited' });
             res.setHeader('Retry-After', Math.ceil((tailscaleAttempts[0] + 60_000 - now) / 1000));
             sendJson(res, 429, { ok: false, error: 'Too many attempts. Try again in a minute.' }, origin, checkPairOrigin);
             return;
@@ -556,9 +641,11 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
           }
           const peer = await verifyTailscale(req, actualPort, input.label);
           if (!peer) {
+            logger.warn('pairing', 'tailscale.rejected', { status: 403, reason: 'unverified' });
             throw new HttpError(403, 'Could not verify this device through Tailscale Serve. Use a pairing code instead.');
           }
           if (!res.destroyed) {
+            logger.info('pairing', 'tailscale.ok');
             sendJson(res, 200, { ok: true, ...peer, ...devices.issue(peer.label) }, origin, checkPairOrigin);
           }
           return;
@@ -567,9 +654,11 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
         if (body?.code !== undefined) {
           const result = pairing.redeemCode(body.code);
           if (!result.ok) {
+            logger.warn('pairing', 'code.redeemed', { ok: false, reason: result.reason });
             sendJson(res, result.reason === 'rate_limited' ? 429 : 401, { error: result.reason }, origin, checkPairOrigin);
             return;
           }
+          logger.info('pairing', 'code.redeemed', { ok: true, invite: Boolean(result.invite) });
           // The caller knows the remote URL. Our local address may point at a different machine.
           sendJson(res, 200, { ok: true, token: result.invite ? devices.issue(result.invite.label).token : token }, origin, checkPairOrigin);
           return;
@@ -577,6 +666,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
 
         const result = pairing.redeemNonce(body?.nonce, origin === undefined);
         if (!result.ok) {
+          logger.warn('pairing', 'nonce.redeemed', { ok: false, reason: result.reason });
           if (result.reason === 'origin') {
             sendJson(res, 403, { ok: false, error: 'Origin required for local links' });
             return;
@@ -587,6 +677,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
           sendJson(res, 401, { ok: false, error: message }, origin, checkPairOrigin);
           return;
         }
+        logger.info('pairing', 'nonce.redeemed', { ok: true, invite: Boolean(result.invite) });
         sendJson(res, 200, {
           ok: true, token: result.invite ? devices.issue(result.invite.label,
             isExtensionOrigin(origin) ? result.invite.browser : undefined).token : token,
@@ -604,6 +695,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
 
     if (pathname === '/mcp') {
       if (!isAllowedMcpOrigin(origin)) {
+        logger.warn('auth', 'origin_refused', { path: safePath, hasOrigin: Boolean(origin) });
         res.statusCode = 403;
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         res.end(JSON.stringify({ ok: false, error: 'Origin not allowed' }));
@@ -620,6 +712,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
       const providedToken = extractAuthToken(req);
       const admin = verifyToken(token, providedToken);
       if (!admin && !authenticateDevice(providedToken)) {
+        logger.warn('auth', 'unauthorized', { path: safePath, routeKind: 'mcp', hasToken: Boolean(providedToken) });
         sendJson(
           res,
           401,
@@ -713,6 +806,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
 
     // All remaining bridge endpoints: block web origins outright before doing anything else
     if (!isAllowedOrigin(origin)) {
+      logger.warn('auth', 'origin_refused', { path: safePath, hasOrigin: Boolean(origin) });
       res.statusCode = 403;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.end(JSON.stringify({ ok: false, error: 'Origin not allowed' }));
@@ -758,6 +852,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
     ].includes(pathname);
     const caller = isAdmin ? 'admin' : deviceRoute && authenticateDevice(providedToken);
     if (!caller) {
+      logger.warn('auth', 'unauthorized', { path: safePath, routeKind: 'bridge', hasToken: Boolean(providedToken) });
       sendJson(res, 401, { ok: false, error: 'Invalid or missing X-Foveo-Token header' }, origin);
       return;
     }
@@ -889,7 +984,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
           sendJson(res, 200, { enabled: false, targets: [] } satisfies TargetsResponse, origin);
           return;
         }
-        const { wantsPictures, ...targetsResponse } = await fetchTargetsFromWebhook(targetsUrl, targetsToken);
+        const { wantsPictures, ...targetsResponse } = await fetchTargetsFromWebhook(targetsUrl, targetsToken, logger);
         webhookWantsPictures = wantsPictures ?? webhookWantsPictures;
         sendJson(res, 200, targetsResponse, origin);
         return;
@@ -902,7 +997,9 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
           sendJson(res, 400, { error: 'Expected an object with optional numeric ttlMs' }, origin);
           return;
         }
-        sendJson(res, 200, { ok: true, ...pairing.createCode(body.ttlMs) }, origin);
+        const createdCode = pairing.createCode(body.ttlMs);
+        logger.info('pairing', 'code.created', { ttlMs: createdCode.expiresInMs });
+        sendJson(res, 200, { ok: true, ...createdCode }, origin);
         return;
       }
 
@@ -930,6 +1027,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
             return;
           }
           const created = pairing.createHandsNonce();
+          logger.info('pairing', 'nonce.created', { mode: 'hands' });
           sendJson(res, 201, {
             ok: true,
             mode: 'hands',
@@ -948,6 +1046,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
           }
           const eyes = pairing.createBrowserInvite('Browser', bridgeUrl, caller);
           const handsLink = pairing.createHandsNonce();
+          logger.info('pairing', 'nonce.created', { mode: 'connect' });
           sendJson(res, 201, {
             ok: true,
             mode: 'connect',
@@ -966,6 +1065,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
         const created = tracked || !isAdmin || options.publicUrl
           ? pairing.createBrowserInvite('Browser', targetUrl, tracked ? caller : undefined)
           : pairing.createNonce();
+        logger.info('pairing', 'nonce.created', { mode: 'eyes', tracked });
         sendJson(
           res,
           201,
@@ -1005,7 +1105,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
 
         let dispatchResult: DispatchResult | undefined;
         if (requestedTargetId && targetsUrl) {
-          webhookWantsPictures ??= (await fetchTargetsFromWebhook(targetsUrl, targetsToken)).wantsPictures;
+          webhookWantsPictures ??= (await fetchTargetsFromWebhook(targetsUrl, targetsToken, logger)).wantsPictures;
           const captures = webhookWantsPictures ? result.captures : undefined;
           const dispatchPayload: DispatchWebhookPayload = {
             batchId: result.batchId,
@@ -1033,7 +1133,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
               };
             }),
           };
-          dispatchResult = await dispatchBatchToWebhook(targetsUrl, targetsToken, dispatchPayload);
+          dispatchResult = await dispatchBatchToWebhook(targetsUrl, targetsToken, dispatchPayload, logger);
         }
 
         const resolvedTargetName = dispatchResult?.targetName ?? result.batch.targetName;
@@ -1250,22 +1350,29 @@ export async function askToStepAside(host: string, port: number, token: string):
 
 export async function startBridge(options: StartBridgeOptions): Promise<BridgeHandle> {
   const host = options.host || BRIDGE_HOST;
-  const ctx = createBridgeServerContext(options);
+  const logger = options.logger ?? createDiagnosticLogger(options.store.paths.baseDir);
+  const ctx = createBridgeServerContext({ ...options, logger });
 
   return new Promise((resolve, reject) => {
     const onError = async (err: NodeJS.ErrnoException) => {
       if (err.code === 'EADDRINUSE') {
         ctx.hands.close();
         const alreadyRunning = await probeExistingBridge(host, options.port, options.token);
+        const mode = alreadyRunning ? 'shared' : 'port-conflict';
+        logger.write(mode === 'shared' ? 'info' : 'warn', 'bridge', `start.${mode === 'shared' ? 'shared' : 'port_conflict'}`, {
+          port: options.port,
+          host,
+        });
         resolve({
           ...(alreadyRunning ? { id: alreadyRunning } : {}),
-          mode: alreadyRunning ? 'shared' : 'port-conflict',
+          mode,
           port: options.port,
           host,
           close: async () => {},
         });
         return;
       }
+      logger.error('bridge', 'start.error', { port: options.port, host, errno: err.code });
       reject(err);
     };
 
@@ -1274,6 +1381,12 @@ export async function startBridge(options: StartBridgeOptions): Promise<BridgeHa
       ctx.server.removeListener('error', onError);
       const address = ctx.server.address();
       const boundPort = typeof address === 'object' && address ? address.port : options.port;
+      logger.info('bridge', 'start.owner', {
+        port: boundPort,
+        host,
+        publicMode: Boolean(options.publicUrl),
+        targetsEnabled: Boolean(options.targetsUrl),
+      });
       resolve({
         mode: 'owner',
         port: boundPort,
@@ -1281,6 +1394,7 @@ export async function startBridge(options: StartBridgeOptions): Promise<BridgeHa
         pairing: ctx.pairing,
         hands: ctx.hands,
         close: async () => {
+          logger.info('bridge', 'stop', { port: boundPort });
           ctx.hands.close();
           await ctx.closeTransports();
           await new Promise<void>((done, fail) => {

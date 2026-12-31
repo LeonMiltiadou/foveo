@@ -29,6 +29,7 @@ import { getFlagValues } from './args.js';
 import { runHandsCli } from './hands/cli.js';
 import { handsPaths, readPolicy } from './hands/policy.js';
 import { handsToolsVisible, registerHandsTools } from './hands/tools.js';
+import { createDiagnosticLogger, getLogPaths, readRecentLogs } from './logger.js';
 
 function printHelp(): void {
   const source = isSourceCheckout();
@@ -45,6 +46,7 @@ function printHelp(): void {
       '  foveo pair [flags]    Get a short pairing code, Mac link and local Chrome link',
       '  foveo devices         List paired devices on the running bridge',
       '  foveo revoke <id>     Remove one paired device immediately',
+      '  foveo logs [flags]    Print recent diagnostic logs (--lines N, --path)',
       '  foveo hands <command> Drive pages through Foveo Hands (off by default; foveo hands --help)',
       '  foveo --daemon        Run persistent HTTP bridge + Streamable HTTP /mcp endpoint (no stdio)',
       '  foveo --setup         Print pairing token and manual MCP config snippets',
@@ -272,6 +274,7 @@ async function runDaemon(options: {
   targetsUrl?: string;
   targetsToken?: string;
 }): Promise<void> {
+  const logger = createDiagnosticLogger(options.baseDir);
   const store = new PinStore(options.baseDir);
   const start = () => startBridge({
     store,
@@ -280,6 +283,7 @@ async function runDaemon(options: {
     publicUrl: options.publicUrl,
     targetsUrl: options.targetsUrl,
     targetsToken: options.targetsToken,
+    logger,
   });
   let bridge = await start();
   // Whoever held the port may have closed before saying who it was, so a stranger gets a second look.
@@ -287,12 +291,16 @@ async function runDaemon(options: {
   // An agent's session takes the port whenever no bridge answers, a daemon's restart included. It gives it back when asked,
   // though another session may take it first and is asked in turn.
   for (let free = false, until = Date.now() + 10_000; bridge.mode !== 'owner' && Date.now() < until; bridge = await start()) {
-    if (bridge.mode === 'shared') free = await askToStepAside(bridge.host, bridge.port, options.token);
+    if (bridge.mode === 'shared') {
+      free = await askToStepAside(bridge.host, bridge.port, options.token);
+      logger.info('lifecycle', 'daemon.handoff', { port: bridge.port, accepted: free });
+    }
     if (!free) break;
     await new Promise((r) => setTimeout(r, 20));
   }
 
   if (bridge.mode !== 'owner') {
+    logger.warn('lifecycle', 'daemon.failed', { mode: bridge.mode, port: bridge.port });
     const reason =
       bridge.mode === 'shared'
         ? `Another Foveo bridge is already running on http://${bridge.host}:${bridge.port}.`
@@ -301,6 +309,11 @@ async function runDaemon(options: {
     process.exit(1);
   }
 
+  logger.info('lifecycle', 'daemon.start', {
+    port: bridge.port,
+    publicMode: Boolean(options.publicUrl),
+    targetsEnabled: Boolean(options.targetsUrl),
+  });
   const targetsSuffix = options.targetsUrl ? `, Targets: ${options.targetsUrl}` : '';
   process.stderr.write(
     `[foveo] Daemon listening on http://${bridge.host}:${bridge.port} (MCP: /mcp, Bridge: /pins, Pair: /pair${targetsSuffix})\n`,
@@ -310,6 +323,7 @@ async function runDaemon(options: {
   const shutdown = async () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    logger.info('lifecycle', 'daemon.shutdown', { port: bridge.port });
     try {
       await bridge.close();
     } catch {
@@ -336,6 +350,37 @@ async function main(): Promise<void> {
 
   if (subcommand === 'hands') {
     await runHandsCli(args, port);
+    return;
+  }
+
+  if (subcommand === 'logs') {
+    const { values: logValues } = parseArgs({
+      args: args.slice(1),
+      options: {
+        lines: { type: 'string', short: 'n' },
+        path: { type: 'boolean' },
+      },
+    });
+    const baseDir = getRuntimePaths().baseDir;
+    const { logPath } = getLogPaths(baseDir);
+    if (logValues.path) {
+      process.stdout.write(`${logPath}\n`);
+      return;
+    }
+    let maxLines = 100;
+    if (logValues.lines !== undefined) {
+      const parsed = Number.parseInt(logValues.lines, 10);
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 10_000) {
+        throw new Error(`Invalid --lines value "${logValues.lines}" (expected 1..10000)`);
+      }
+      maxLines = parsed;
+    }
+    const result = readRecentLogs(baseDir, maxLines);
+    if (!result.exists || result.lines.length === 0) {
+      process.stdout.write(`No Foveo logs yet at ${result.logPath}\n`);
+      return;
+    }
+    process.stdout.write(result.lines.join('\n') + '\n');
     return;
   }
 
@@ -611,6 +656,7 @@ async function main(): Promise<void> {
     return;
   }
 
+  const logger = createDiagnosticLogger(paths.baseDir);
   const store = new PinStore(paths.baseDir);
   const clients = new Clients();
   const bridgeOptions = {
@@ -622,8 +668,10 @@ async function main(): Promise<void> {
     port,
     targetsUrl,
     targetsToken,
+    logger,
   };
   let currentBridge: BridgeHandle = await startBridge(bridgeOptions);
+  logger.info('lifecycle', 'stdio.start', { mode: currentBridge.mode, port: currentBridge.port });
 
   if (currentBridge.mode === 'owner') {
     process.stderr.write(`[foveo] Bridge listening on http://${currentBridge.host}:${currentBridge.port}\n`);
@@ -663,9 +711,13 @@ async function main(): Promise<void> {
           fetch: toBridge,
         }),
       )
-      .then(() => client);
+      .then(() => {
+        logger.info('lifecycle', 'stdio.shared_connected', { port });
+        return client;
+      });
     void shared.catch(() => {
       sharedFailed = true;
+      logger.warn('lifecycle', 'stdio.shared_failed', { port });
     });
   };
 
@@ -698,6 +750,7 @@ async function main(): Promise<void> {
           clearInterval(failoverTimer);
           failoverTimer = undefined;
         }
+        logger.info('lifecycle', 'stdio.promoted', { port: promoted.port });
         process.stderr.write(`[foveo] Promoted to bridge owner on http://${promoted.host}:${promoted.port}\n`);
       } else if (promoted.mode === 'shared') {
         currentBridge = promoted;
@@ -723,6 +776,7 @@ async function main(): Promise<void> {
     // The next look at the port connects to the bridge that has it by then.
     shared = undefined;
     await close().catch(() => {});
+    logger.info('lifecycle', 'stdio.stepped_aside', { port: heldPort });
     process.stderr.write(`[foveo] Gave http://${host}:${heldPort} to a Foveo daemon\n`);
     if (!shuttingDown) watchOwner();
   };
@@ -794,6 +848,7 @@ async function main(): Promise<void> {
   const shutdown = async () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    logger.info('lifecycle', 'stdio.shutdown', { mode: currentBridge.mode, port: currentBridge.port });
     if (failoverTimer) {
       clearInterval(failoverTimer);
       failoverTimer = undefined;
