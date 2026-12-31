@@ -932,8 +932,7 @@ export class HandsHub {
 
   /** Whether a plan is under way here, or ended so lately that its caller may ask again: only this hub knows not to run it twice. */
   get busy(): boolean {
-    const last = [...this.plans.values()].at(-1);
-    return this.active !== undefined || (last !== undefined && Date.now() - Date.parse(last.updated_at) < 60_000);
+    return this.active !== undefined || [...this.plans.values()].some((plan) => Date.now() - Date.parse(plan.updated_at) < 60_000);
   }
 
   /** The person ended the session (the bar's End, or Hands turned off): stop, and hold new work for a while. */
