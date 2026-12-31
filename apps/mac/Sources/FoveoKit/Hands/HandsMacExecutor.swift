@@ -100,7 +100,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// `current`, so an End and a plan starting are always one before the other): see `report`.
     var ends = 0
     var planEnds = 0
-    private let sessionQueue = DispatchQueue(label: "foveo.hands.mac.session", qos: .userInitiated)
+    let sessionQueue = DispatchQueue(label: "foveo.hands.mac.session", qos: .userInitiated)
     /// Taken before the first bind, even if that bind switches Spaces. Never
     /// substitute another window of the same app, or a matching title.
     var sessionBackTo: ReturnWindow?
@@ -598,7 +598,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             handbackState = .none
             // A running plan closes the gate itself as it ends; after this, no takeover outlives the session.
             let taken = gate.current == .taken
-            if current == nil { gate.end() }
+            if current == nil {
+                gate.end()
+                takeover.stop()
+            }
             if hold != nil { HandsHold.save(nil, to: policyStore) }
             hold = nil
             ends += 1
@@ -616,7 +619,6 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             return saved
         }
         guard let (origin, work, permitted, generation) = closing else { return nil }
-        if !isBusy { takeover.stop() }
         if by != .handsOff, permitted, let origin, let work {
             _ = transfer(from: work, to: origin) {
                 self.stateLock.withLock { self.ends == generation && self.current == nil } && !self.gate.recentInput

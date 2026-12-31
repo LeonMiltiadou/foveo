@@ -68,7 +68,7 @@ struct HandsHoldTests {
     }
 
     private func until(_ what: String, _ done: () -> Bool) async throws {
-        for _ in 0..<200 where !done() { try await Task.sleep(for: .milliseconds(15)) }
+        for _ in 0..<400 where !done() { try await Task.sleep(for: .milliseconds(15)) }
         #expect(done(), "\(what)")
     }
 
@@ -133,7 +133,31 @@ struct HandsHoldTests {
         #expect(gate.current == .idle)
     }
 
+    @Test func aTouchCountsWhileAnAgentsStopUnwindsAndResumeLeavesTimeToMoveOffTheBar() {
+        let gate = HandsGate()
+        gate.handsOver = true
+        gate.begin()
+        gate.stop(byYou: false, .agent)
+        #expect(gate.observe(type: .leftMouseDown, event: click()) == .paused(.click) && gate.current == .taken)
+        #expect(gate.giveBack(at: gate.observe().pauses) && gate.begin())
+        gate.anchor(CGPoint(x: 100, y: 100))
+        #expect(gate.observe(type: .mouseMoved, event: move(by: 30)) == .ignored && gate.isRunning)
+        #expect(gate.observe(type: .mouseMoved, event: move(by: 30), now: HandsClockNs.now() + 2 * HandsGate.pillGraceNs) == .paused(.pointer))
+    }
+
     // MARK: Through the hub
+
+    @Test(.timeLimit(.minutes(1))) func aHoldThatCouldNotBeSavedIsTriedAgain() async throws {
+        let rig = try await Rig()
+        defer { rig.hub.stop() }
+        _ = try await rig.plan("first")
+        try FileManager.default.createDirectory(at: rig.file.appendingPathComponent("in the way"), withIntermediateDirectories: true)
+        rig.executor.gate.take(.key)
+        let hold = try await rig.hold()
+        try FileManager.default.removeItem(at: rig.file)
+        try await until("saved") { (try? Data(contentsOf: rig.file)) != nil }
+        #expect(HandsHold.load(from: rig.hub.hands.policy)?.id == hold.string("id"))
+    }
 
     @Test(.timeLimit(.minutes(1))) func aTouchEndsThePlanAndOnlyTheirResumeLetsTheNextOneRun() async throws {
         let rig = try await Rig()

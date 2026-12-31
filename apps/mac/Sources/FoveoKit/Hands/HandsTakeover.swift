@@ -165,6 +165,8 @@ final class HandsGate: @unchecked Sendable {
     /// False while the person has the Mac.
     @discardableResult
     func begin() -> Bool {
+        // The person may have pressed Resume a moment ago, and still be moving off the bar.
+        if current != .watching { graceUntil.value = 0 }
         guard move(from: Self.untaken + [.idle], to: .running) else { return false }
         // Input from a prior plan is history; only input after this plan begins counts as recent.
         resumedThrough.value = lastInput.value
@@ -174,7 +176,6 @@ final class HandsGate: @unchecked Sendable {
         moveTravel.double = 0
         lastEsc.value = 0
         reason.value = 0
-        graceUntil.value = 0
         anchorAtPointer()
         return true
     }
@@ -309,7 +310,8 @@ final class HandsGate: @unchecked Sendable {
     func observe(type: CGEventType, event: CGEvent, now: Int64 = HandsClockNs.now()) -> Verdict {
         if HandsSynthetic.isOurs(event, now: now) { return .ours }
         let current = self.current
-        guard current != .idle, !isStopped else { return .ignored }
+        // An agent's Stop is no reason to miss the person's touch while the plan unwinds.
+        guard ![.idle, .taken, .stoppedByYou].contains(current), handsOver || current != .stoppedByAgent else { return .ignored }
         // The pointer can be over Allow while the person types in the
         // reader. Only a left click can be a button on the bar.
         if type == .keyDown || type == .scrollWheel || type == .rightMouseDown || type == .otherMouseDown ||

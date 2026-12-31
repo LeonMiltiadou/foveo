@@ -262,7 +262,10 @@ extension HandsMacExecutor {
         }
         defer {
             stateLock.withLock {
-                gate.end(watch: gate.handsOver && ends == planEnds)
+                // With one lock for the gate and the tap, a session is watched exactly as long as it lasts.
+                let watch = gate.handsOver && ends == planEnds
+                gate.end(watch: watch)
+                if !watch { takeover.stop() }
                 current = nil
                 pauseSentForPlan = nil
                 pendingUserNote = nil
@@ -339,7 +342,6 @@ extension HandsMacExecutor {
                 mayReturn = !strict && (tapOn || labWindowFocus) && !gate.recentInput && gate.inputStamp == initialInput
             }
         }
-        defer { if !gate.handsOver || stateLock.withLock({ ends != planEnds }) { takeover.stop() } }
 
         func strictForegroundOK(for boundWindow: Bound?) -> Bool {
             guard let witness = foregroundWitness else { return false }
@@ -1842,10 +1844,13 @@ extension HandsMacExecutor {
         if gate.isPaused { _ = holdWhilePaused() }
         // Finish: the honest result, with fresh refs where the agent needs them.
         let final: (status: String, reason: String)
-        if gate.isStopped, stop == nil || stop?.reason == "stopped_by_user" {
+        if gate.current == .taken {
+            // Before any other reason: nothing is read back from a Mac that is theirs.
+            final = ("stopped_by_user", "taken_over")
+        } else if gate.isStopped, stop == nil || stop?.reason == "stopped_by_user" {
             let byYou = gate.stoppedByPerson
             let why = gate.lastReason
-            final = gate.current == .taken ? ("stopped_by_user", "taken_over") : byYou ? ("stopped_by_user", why == .accessibilityRevoked ? "accessibility_revoked" : "stopped_by_user") : ("stopped", "stopped")
+            final = byYou ? ("stopped_by_user", why == .accessibilityRevoked ? "accessibility_revoked" : "stopped_by_user") : ("stopped", "stopped")
         } else if let stop {
             final = (stop.status, stop.reason)
         } else if !unverified.isEmpty {

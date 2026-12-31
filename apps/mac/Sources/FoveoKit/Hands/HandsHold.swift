@@ -17,12 +17,17 @@ extension HandsHold {
         } catch { return HandsHold(reason: HandsGate.Reason.restart.text) }
     }
 
-    static func save(_ hold: HandsHold?, to store: HandsPolicyStore?) {
-        guard let store else { return }
+    @discardableResult
+    static func save(_ hold: HandsHold?, to store: HandsPolicyStore?) -> Bool {
+        guard let store else { return true }
         do {
             if let hold { try PrivateFile.write(JSONEncoder().encode(hold), to: file(in: store)) }
             else if FileManager.default.fileExists(atPath: file(in: store).path) { try FileManager.default.removeItem(at: file(in: store)) }
-        } catch { Log.app.error("hands.hold.save_failed") }
+            return true
+        } catch {
+            Log.app.error("hands.hold.save_failed")
+            return false
+        }
     }
 }
 
@@ -39,14 +44,14 @@ extension HandsMacExecutor {
 
     func takenOver(_ why: HandsGate.Reason) {
         // A session that ended meanwhile left nothing to hold.
-        guard gate.current == .taken else { return }
+        guard gate.current == .taken, stateLock.withLock({ current == nil || ends == planEnds }) else { return }
         let pauses = gate.observe().pauses
         let hold = HandsHold(reason: why.text)
         let (store, again) = stateLock.withLock { () -> (HandsPolicyStore?, Bool) in
             defer { self.hold = (hold, pauses); mayReturn = false }
             return (policyStore, self.hold != nil)
         }
-        HandsHold.save(hold, to: store)
+        keep(hold, in: store)
         mailbox.answer("stop")
         invalidateLooks()
         report(.takenOver(why == .password ? "Foveo does not type passwords. Resume once done." : Self.yours, byYou: why != .password))
@@ -54,9 +59,18 @@ extension HandsMacExecutor {
         if again { announceSession() }
     }
 
+    /// Tries again while the hold lasts: on a disk that never takes it, only a restart of Foveo would lose it.
+    private func keep(_ hold: HandsHold, in store: HandsPolicyStore?) {
+        guard stateLock.withLock({ self.hold?.saved == hold }), !HandsHold.save(hold, to: store) else { return }
+        sessionQueue.asyncAfter(deadline: .now() + 2) { [weak self] in self?.keep(hold, in: store) }
+    }
+
     /// At launch, before any plan can start.
     func restoreHold(from store: HandsPolicyStore) {
-        guard store.enabled else { return HandsHold.save(nil, to: store) }
+        guard store.enabled else {
+            HandsHold.save(nil, to: store)
+            return
+        }
         guard let saved = HandsHold.load(from: store) else { return }
         gate.restoreTaken()
         stateLock.withLock { hold = (saved, gate.observe().pauses) }
