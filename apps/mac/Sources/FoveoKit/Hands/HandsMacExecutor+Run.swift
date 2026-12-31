@@ -320,9 +320,8 @@ extension HandsMacExecutor {
         let tapOn = liveInput && takeover.start()
         if liveInput, !tapOn { Log.app.notice("hands.tap.unavailable") }
         // Handing over depends on seeing the person's touch, and on a screen they can see.
-        let nobody: (reason: String, why: HandsGate.Reason)? = !canWatch() ? ("takeover_unavailable", .unwatched)
-            : asleep.value == 1 ? ("screen_locked", .sleep) : screenLocked() ? ("screen_locked", .lock) : nil
-        if gate.handsOver, let (missing, why) = nobody {
+        if gate.handsOver, let why = nobodyThere() {
+            let missing = why == .unwatched ? "takeover_unavailable" : "screen_locked"
             // What they do unseen could be anything, so the Mac is theirs until they resume, from the very first plan.
             gate.take(why)
             report(.planEnded(status: "denied", text: "", handback: false))

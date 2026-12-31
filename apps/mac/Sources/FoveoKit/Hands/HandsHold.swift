@@ -55,6 +55,11 @@ extension HandsMacExecutor {
         return out
     }
 
+    /// Why nobody could stop a plan now, or nil.
+    func nobodyThere() -> HandsGate.Reason? {
+        !canWatch() ? .unwatched : asleep.value == 1 ? .sleep : screenLocked() ? .lock : nil
+    }
+
     func takenOver(_ why: HandsGate.Reason) {
         // A session that ended meanwhile left nothing to hold.
         guard gate.current == .taken, stateLock.withLock({ current == nil || ends == planEnds }) else { return }
