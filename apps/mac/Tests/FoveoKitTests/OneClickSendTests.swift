@@ -272,6 +272,25 @@ struct OneClickSendTests {
         #expect(SendToAI.oneClickTarget(for: .editor, hub: hub, defaults: preferences.defaults) == nil)
     }
 
+    @Test func aRememberedPlaceTheHubNoLongerListsIsNeverCalledSent() async throws {
+        let bridge = try await ConnectedTestHub()
+        let target = BridgeTarget(id: "thread-old", name: "Old project")
+
+        // The Hub answers without it, so 1-click asks for another place first.
+        #expect(await SendToAI.isGone(target, connect: { bridge.client }))
+        // A Hub that can't be asked isn't proof: the send itself says how it went.
+        #expect(await !SendToAI.isGone(target, connect: { throw BridgeError.unreachable }))
+        bridge.hub.stop()
+        #expect(await !SendToAI.isGone(target, connect: { bridge.client }))
+
+        // It can still go between the look and the send. The batch is kept, and the message says so.
+        let answer = ##"{"batchId":"#34","prompt":"p","dispatched":false,"dispatchReason":"That project is gone."}"##
+        let receipt = try JSONDecoder().decode(BridgeReceipt.self, from: Data(answer.utf8))
+        #expect(receipt.dispatchReason == "That project is gone.")
+        #expect(SendHUD.message(for: receipt.batchId, target: target.name, arrived: false)
+                == "Saved #34, not sent to Old project · Prompt copied (⌘V)")
+    }
+
     @Test func standaloneEditorSendSavesEditsDismissesShotFromStackAndClosesWindow() async throws {
         Outside.makeInert()
         let bridge = try await ConnectedTestHub()

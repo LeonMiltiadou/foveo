@@ -96,6 +96,13 @@ struct SendToAI: View {
         return TargetMemory.remembered(for: hub, defaults: defaults)
     }
 
+    /// Whether the Hub answered and no longer lists this place. A Hub that can't say leaves it to the send.
+    @MainActor static func isGone(_ target: BridgeTarget,
+                                  connect: () throws -> BridgeClient = BridgeSettings.client) async -> Bool {
+        guard let listed = try? await connect().targets() else { return false }
+        return !listed.contains { $0.id == target.id }
+    }
+
     private var primaryHelp: String {
         let destination = rememberedTarget.map { " to \($0.name)" } ?? " to your agent"
         switch placement {
@@ -167,13 +174,20 @@ struct SendToAI: View {
         let target = rememberedTarget
         Task {
             defer { setBusy(false) }
+            // The popover says the place is gone and asks for another.
+            if let target, await Self.isGone(target) {
+                setPrepared(nil)
+                showing = true
+                return
+            }
             let result = await Self.deliver(shots: selected, target: target)
             switch result.outcome {
             case .sent(let receipt):
                 onSent?(selected, keep)
                 if placement == .editor || placement == .card || placement == .header {
                     SendHUD.show(batchId: receipt.batchId,
-                                 target: receipt.dispatched == true ? (receipt.targetName ?? target?.name) : nil)
+                                 target: receipt.targetName ?? target?.name,
+                                 arrived: target == nil || receipt.dispatched == true)
                 }
             case .copiedFallback, .failed:
                 setPrepared(result.session)
@@ -388,6 +402,8 @@ struct SendPopover: View {
 
         @Published var state: State
         @Published var target: BridgeTarget?
+        /// The place picked last time, when the Hub no longer lists it.
+        @Published var goneTarget: String?
         @Published var sending = false
         @Published var errorMessage: String?
 
@@ -518,7 +534,8 @@ struct SendPopover: View {
                         if result.dispatched == true, let name = result.targetName ?? target?.name {
                             state = .sent("Sent to \(name). Prompt copied.")
                         } else if target != nil {
-                            state = .sent("Saved to your Inbox, but the thread didn’t answer. Paste the copied prompt.")
+                            let why = result.dispatchReason ?? "The thread didn’t answer."
+                            state = .sent("Saved to your Inbox, not sent. \(why) The prompt is copied.")
                         } else {
                             state = .sent("Saved to your Inbox. Paste the copied prompt into your agent.")
                         }
@@ -627,6 +644,10 @@ struct SendPopover: View {
                     Button("Done", action: dismiss).buttonStyle(StudioButton(small: true))
                 }
             case .connected(let targets):
+                if let gone = session.goneTarget {
+                    Text("“\(gone)” isn’t in the list any more. This goes to your Inbox unless you pick another.")
+                        .font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
                 destination(targets)
                 TextField("Add a note (optional)", text: $note, axis: .vertical)
                     .lineLimit(2...5).textFieldStyle(.plain).focused($focused)
@@ -681,6 +702,7 @@ struct SendPopover: View {
                 if !Task.isCancelled {
                     let remembered = TargetMemory.remembered(for: BridgeSettings.address)
                     session.target = targets.first { $0.id == remembered?.id }
+                    session.goneTarget = session.target == nil ? remembered?.name : nil
                     session.state = .connected(targets)
                 }
             } catch {
@@ -794,7 +816,7 @@ struct SendPopover: View {
             case .sent(let receipt):
                 if let onSent {
                     if target != nil, receipt.dispatched != true {
-                        try? await Task.sleep(for: .seconds(1.6))
+                        try? await Task.sleep(for: .seconds(5))
                     }
                     dismiss()
                     onSent(shots, keep)
@@ -842,22 +864,27 @@ enum SendHUD {
     private static var panel: NSPanel?
     private static var dismissTask: Task<Void, Never>?
 
-    static func message(for batchId: String, target: String? = nil) -> String {
+    static func message(for batchId: String, target: String? = nil, arrived: Bool = true) -> String {
         let trimmed = batchId.trimmingCharacters(in: .whitespacesAndNewlines)
-        var prefix = trimmed.isEmpty ? "Sent" : "Sent \(trimmed)"
-        if let target, !target.isEmpty { prefix += " to \(target)" }
+        let verb = arrived ? "Sent" : "Saved"
+        var prefix = trimmed.isEmpty ? verb : "\(verb) \(trimmed)"
+        if let target, !target.isEmpty { prefix += arrived ? " to \(target)" : ", not sent to \(target)" }
         return "\(prefix) · Prompt copied (⌘V)"
     }
 
-    static func show(batchId: String, target: String? = nil) {
+    static func show(batchId: String, target: String? = nil, arrived: Bool = true) {
         guard Outside.allows("send-hud") else { return }
         dismissTask?.cancel()
         panel?.orderOut(nil)
         panel = nil
 
-        let text = message(for: batchId, target: target)
+        let text = message(for: batchId, target: target, arrived: arrived)
         let content = HStack(spacing: 8) {
-            StatusDot(status: .resolved, size: 15)
+            if arrived {
+                StatusDot(status: .resolved, size: 15)
+            } else {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(FoveoTheme.accent)
+            }
             Text(text)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(FoveoTheme.ink)
@@ -900,7 +927,7 @@ enum SendHUD {
         }
 
         dismissTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(2))
+            try? await Task.sleep(for: .seconds(arrived ? 2 : 5))
             guard !Task.isCancelled, panel === hud else { return }
             NSAnimationContext.runAnimationGroup({ ctx in
                 ctx.duration = 0.22

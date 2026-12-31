@@ -71,6 +71,8 @@ struct BridgeReceipt: Decodable, Equatable {
     let prompt: String
     let dispatched: Bool?
     let targetName: String?
+    /// The place's own words when it refused, such as a project that is gone.
+    let dispatchReason: String?
 }
 
 struct HubHealth: Sendable, Equatable {
