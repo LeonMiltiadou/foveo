@@ -1162,11 +1162,14 @@ try {
   assert.equal((await api('POST', `/v1/hands/look?${others}`, tokens.run, {})).body.error, 'paused_by_user', 'the person still has it');
   await mac.post('event', { kind: 'session.state', state: 'thinking' });
   await notSure();
+  // Whose the Mac is, the hold on it now, and the last one in that caller's session.
+  const whose = async () => { const s = (await api('GET', '/v1/hands/status', tokens.read)).body.session; return [s.caller?.id, s.hold?.id, s.last_hold_id]; };
   // Every step was seen to work, but the result was lost with the link: that is not sure either, however the plan is stopped.
   for (const switchedOff of [false, true]) {
     mac.cutOff = 'after';
     const lost = await api('POST', `/v1/hands/plans?${ours}`, tokens.run, wait(`result-lost-${switchedOff}`));
     await until(() => !mac.running, 'the link drops again');
+    assert.deepEqual(await whose(), ['chat:1', undefined, undefined], 'not the hold from before the Mac was let go');
     if (switchedOff) {
       writePolicy({ enabled: false, clients: 'driver-only' });
       await api('GET', '/v1/hands/status', tokens.read); // Reading the status is enough for the hub to notice.
@@ -1178,22 +1181,44 @@ try {
     mac.start();
     await until(async () => !(await api('GET', '/v1/hands/status', tokens.read)).body.session.caller, 'the Mac says that one is over too');
   }
-  mac.hold = new Promise((r) => { mac.release = r; });
-  const theirs = await api('POST', `/v1/hands/plans?${others}`, tokens.run, wait('theirs'));
-  await until(() => mac.runFor === 'Another', 'their run begins');
-  await mac.post('event', { kind: 'session.state', state: 'thinking', started_at: started });
-  mac.release();
-  mac.hold = null;
-  await until(async () => (await api('GET', `/v1/hands/plans/${theirs.body.plan_id}`, tokens.read)).body.status === 'done', 'their run ends');
+  const begins = async (id) => {
+    mac.hold = new Promise((r) => { mac.release = r; });
+    mac.runFor = undefined;
+    const theirs = await api('POST', `/v1/hands/plans?${others}`, tokens.run, wait(id));
+    await until(() => mac.runFor === 'Another', `their run begins: ${JSON.stringify(theirs.body)}`);
+    await mac.post('event', { kind: 'session.state', state: 'thinking', started_at: started });
+    mac.release();
+    mac.hold = null;
+    await until(async () => (await api('GET', `/v1/hands/plans/${theirs.body.plan_id}`, tokens.read)).body.status === 'done', 'their run ends');
+  };
+  await begins('theirs');
   assert.equal((await api('POST', `/v1/hands/look?${ours}`, tokens.run, {})).body.held_by.id, 'chat:2');
   // A hold stays named once it is over, for as long as its caller's session: an app that saw neither still knows.
-  const whose = async () => { const s = (await api('GET', '/v1/hands/status', tokens.read)).body.session; return [s.caller?.id, s.hold?.id, s.last_hold_id]; };
-  assert.deepEqual(await whose(), ['chat:2', undefined, undefined], 'not the one before it, which was another caller’s');
-  await mac.post('event', { kind: 'session.state', state: 'paused', handback: 'taken_over', hold: { ...hold, id: 'h_theirs' }, started_at: started });
-  assert.deepEqual(await whose(), ['chat:2', 'h_theirs', 'h_theirs']);
-  await mac.post('event', { kind: 'session.state', state: 'thinking', started_at: started });
-  assert.deepEqual(await whose(), ['chat:2', undefined, 'h_theirs']);
-  await mac.post('event', { kind: 'session.state', state: 'ended', by: 'idle' });
+  // Each way that session ends takes it away at once, also when the Mac has not said so yet.
+  const ends = {
+    'the bar in an app': async () => assert.equal((await press(decide, 'end')).status, 200),
+    'the switch': () => writePolicy({ enabled: false, clients: 'driver-only' }),
+    'an agent': async () => assert.equal((await api('POST', `/v1/hands/session/end?${others}`, tokens.run, {})).status, 200),
+    'the Mac': () => mac.post('event', { kind: 'session.state', state: 'ended', by: 'idle' }),
+  };
+  for (const [by, end] of Object.entries(ends)) {
+    assert.deepEqual(await whose(), ['chat:2', undefined, undefined], 'not the one before it');
+    await mac.post('event', { kind: 'session.state', state: 'paused', handback: 'taken_over', hold: { ...hold, id: 'h_theirs' }, started_at: started });
+    assert.deepEqual(await whose(), ['chat:2', 'h_theirs', 'h_theirs']);
+    await mac.post('event', { kind: 'session.state', state: 'thinking', started_at: started });
+    assert.deepEqual(await whose(), ['chat:2', undefined, 'h_theirs']);
+    await end();
+    assert.equal((await whose())[2], undefined, `ended by ${by}`);
+    // The person's End holds new work back. Off and on again is their own yes to it.
+    if (await onHold()) {
+      writePolicy({ enabled: false, clients: 'driver-only' });
+      await whose();
+      writePolicy({ enabled: true, clients: 'driver-only' });
+    }
+    await begins(`after-${by.replaceAll(' ', '-')}`);
+  }
+  assert.deepEqual(await whose(), ['chat:2', undefined, undefined], 'not the one before it');
+  await ends['the Mac']();
   assert.deepEqual(await whose(), [undefined, undefined, undefined]);
   assert.equal((await api('POST', `/v1/hands/look?${ours}`, tokens.run, {})).status, 200);
   assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.session.caller, undefined);
@@ -1223,7 +1248,7 @@ try {
   assert.equal(shred.status, 400, JSON.stringify(shred.body));
   const endRoute = await api('POST', '/v1/hands/session/end', tokens.run, {});
   assert.equal(endRoute.status, 200, JSON.stringify(endRoute.body));
-  assert.equal(mac.sessions.filter((c) => c.op === 'end').length, 3);
+  assert.equal(mac.sessions.filter((c) => c.op === 'end').length, 4);
   assert.equal(endRoute.body.session.returned, false);
   assert.equal(lastEnd().tidy, undefined);
   // tidy: "close_opened" round-trips closed + skipped_unsaved cleanly on both hubs.
