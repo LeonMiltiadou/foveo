@@ -1281,7 +1281,15 @@ struct HandsResumeInput: Codable, Equatable, Sendable {
     }
 }
 
-/// The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session), hand_over leaves the Mac to the person because a plan met a password field before it ran, resume gives it back to the agent, settle asks about a plan that ended without the Mac's word. Answered at once, except settle: only once no plan the Mac was given before is left running.
+struct HandsPressInput: Codable, Equatable, Sendable {
+    var `button`: String
+
+    enum CodingKeys: String, CodingKey {
+        case `button` = "button"
+    }
+}
+
+/// The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session), hand_over leaves the Mac to the person because a plan met a password field before it ran, resume gives it back to the agent, press_pause and press_end are the bar's own buttons pressed by the person in another app, settle asks about a plan that ended without the Mac's word. Answered at once, except settle: only once no plan the Mac was given before is left running.
 struct HandsSessionCommand: Codable, Equatable, Sendable {
     var `id`: String
     var `kind`: String
@@ -1427,6 +1435,7 @@ struct HandsSkippedUnsavedWindow: Codable, Equatable, Sendable {
 
 struct HandsSessionResult: Codable, Equatable, Sendable {
     var `refused`: String?
+    var `pressed`: Bool?
     var `personBusy`: Bool?
     var `state`: HandsSessionState
     var `handback`: String?
@@ -1443,6 +1452,7 @@ struct HandsSessionResult: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case `refused` = "refused"
+        case `pressed` = "pressed"
         case `personBusy` = "person_busy"
         case `state` = "state"
         case `handback` = "handback"

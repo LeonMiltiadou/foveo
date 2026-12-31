@@ -515,6 +515,53 @@ struct HandsHoldTests {
         }
     }
 
+    /// The bar's own buttons, pressed in an app that may press Resume.
+    @Test(.timeLimit(.minutes(1))) func theBarsPauseAndEndCanBePressedFromAnAppOfTheirs() async throws {
+        let rig = try await Rig()
+        defer { rig.hub.stop() }
+        func press(_ button: String, _ scopes: [HubScope] = [.handsDecide]) async throws -> (status: Int, body: JSONObject) {
+            try await rig.post("session/press", ["button": button], scopes: scopes)
+        }
+        // Nothing moves the Mac yet, so there is nothing to pause. An agent's pass presses neither.
+        #expect(try await press("pause").body.string("error") == "not_pressed")
+        #expect(try await press("pause", [.handsRead, .handsRun]).status == 403)
+        #expect(try await press("end", [.handsRead, .handsRun]).status == 403)
+        #expect(try await rig.plan("first").status == 200)
+        let paused = try await press("pause")
+        #expect(paused.status == 200, "\(paused)")
+        let hold = try await rig.hold()
+        #expect(hold.string("reason") == "pill")
+        #expect(try await rig.plan("held").body.string("error") == "paused_by_user")
+        #expect(try await rig.resume(hold.string("id")).status == 200)
+        #expect(try await rig.plan("again").status == 200)
+        // End stops what runs, and nothing starts again by itself.
+        async let running = rig.plan("long", ms: 5_000)
+        try await until("running") { rig.executor.gate.isRunning }
+        #expect(try await press("end").status == 200)
+        // Whoever waits on the plan may hear "stopping" first.
+        var long = try await running.body
+        for _ in 0..<400 where ["running", "stopping"].contains(long.string("status")) {
+            try await Task.sleep(for: .milliseconds(15))
+            long = try await rig.read(long)
+        }
+        #expect(long.string("status") == "stopped_by_user", "\(long)")
+        try await until("free") { rig.executor.gate.current == .idle }
+        #expect(try await rig.plan("after").body.string("error") == "session_ended")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aPauseFromAnAppNeedsAResumeThereAndAnEndHoldsAtOnce() async throws {
+        let rig = try await Rig(clients: "mcp")
+        defer { rig.hub.stop() }
+        #expect(try await rig.plan("first").status == 200)
+        #expect(try await rig.post("session/press", ["button": "pause"], scopes: [.handsDecide]).body.string("error") == "not_pressed")
+        #expect(try await rig.plan("second").status == 200)
+        // With nothing left on the bar too, the answer comes only once new work is held.
+        for _ in 0..<2 {
+            #expect(try await rig.post("session/press", ["button": "end"], scopes: [.handsDecide]).status == 200)
+            #expect(try await rig.plan("after").body.string("error") == "session_ended")
+        }
+    }
+
     @Test(.timeLimit(.minutes(1))) func aPasswordFieldFoundBeforeTheRunHandsTheMacOver() async throws {
         let rig = try await Rig()
         defer { rig.hub.stop() }

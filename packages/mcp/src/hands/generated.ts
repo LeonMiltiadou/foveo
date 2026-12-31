@@ -312,6 +312,14 @@ export const HANDS_ROUTES = [
     "body": "ResumeInput"
   },
   {
+    "method": "POST",
+    "path": "/v1/hands/session/press",
+    "scopes": [
+      "hands:decide"
+    ],
+    "body": "PressInput"
+  },
+  {
     "method": "GET",
     "path": "/v1/hands/events",
     "scopes": [
@@ -1021,15 +1029,20 @@ export const ResumeInputSchema = z.strictObject({
 });
 export type ResumeInput = z.output<typeof ResumeInputSchema>;
 
-/** The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session), hand_over leaves the Mac to the person because a plan met a password field before it ran, resume gives it back to the agent, settle asks about a plan that ended without the Mac's word. Answered at once, except settle: only once no plan the Mac was given before is left running. */
+export const PressInputSchema = z.strictObject({
+  button: z.enum(["pause","end"]).describe("The bar's Pause or End, pressed by the person in an app of their own"),
+});
+export type PressInput = z.output<typeof PressInputSchema>;
+
+/** The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session), hand_over leaves the Mac to the person because a plan met a password field before it ran, resume gives it back to the agent, press_pause and press_end are the bar's own buttons pressed by the person in another app, settle asks about a plan that ended without the Mac's word. Answered at once, except settle: only once no plan the Mac was given before is left running. */
 export const SessionCommandSchema = z.strictObject({
   id: z.string(),
   kind: z.literal("session"),
-  op: z.enum(["touch","end","hand_over","resume","settle"]),
+  op: z.enum(["touch","end","hand_over","resume","press_pause","press_end","settle"]),
   hold: z.string().max(64).optional(),
   tidy: TidySchema.optional(),
   agent: z.string().max(100).optional(),
-}).describe("The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session), hand_over leaves the Mac to the person because a plan met a password field before it ran, resume gives it back to the agent, settle asks about a plan that ended without the Mac's word. Answered at once, except settle: only once no plan the Mac was given before is left running.");
+}).describe("The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session), hand_over leaves the Mac to the person because a plan met a password field before it ran, resume gives it back to the agent, press_pause and press_end are the bar's own buttons pressed by the person in another app, settle asks about a plan that ended without the Mac's word. Answered at once, except settle: only once no plan the Mac was given before is left running.");
 export type SessionCommand = z.output<typeof SessionCommandSchema>;
 
 export const ExecutorCommandSchema = z.discriminatedUnion("kind", [
@@ -1085,6 +1098,7 @@ export type SkippedUnsavedWindow = z.output<typeof SkippedUnsavedWindowSchema>;
 
 export const SessionResultSchema = z.strictObject({
   refused: z.enum(["not_held","screen_locked","busy","takeover_unavailable"]).optional().describe("Why a resume did nothing"),
+  pressed: z.boolean().optional().describe("For press_pause and press_end: whether this press took"),
   person_busy: z.boolean().optional(),
   state: SessionStateSchema,
   handback: z.enum(["secure_input","secure_field","taken_over"]).optional().describe("Why a paused session is handing control back to the person"),
