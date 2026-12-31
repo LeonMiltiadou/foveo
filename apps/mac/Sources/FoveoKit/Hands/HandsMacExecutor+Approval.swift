@@ -72,7 +72,7 @@ extension HandsMacExecutor {
                     // ancestor chain. In that case bind the exposed controls
                     // in the document, without depending on its changing title.
                     var unreadable = false, foundTarget = false
-                    let partial = HandsAX.walk(form ?? current, budget: 0.3, maxNodes: 600, strict: true, includeOffscreen: true) { item, depth, parents in
+                    let partial = HandsAX.walk(form ?? current, budget: 0.8, maxNodes: 1200, strict: true, includeOffscreen: true) { item, depth, parents in
                         let isTarget = CFEqual(item.element, target)
                         if isTarget {
                             if foundTarget { unreadable = true }
@@ -153,8 +153,8 @@ extension HandsMacExecutor {
         let live = ApprovalPage.read(element, in: bound.window, verb: verb)
         if live == page { return true }
         // Never retry a changed snapshot or a slow read of an existing
-        // control. Only a destroyed handle permits one new, complete read.
-        guard live == .unreadable, let button, page.permitsRedraw, HandsAX.isGone(element),
+        // control. Only a destroyed or detached handle permits one new, complete read.
+        guard live == .unreadable, let button, page.permitsRedraw, HandsAX.isDetachedOrGone(element),
               case .node(let fresh, _) = resolveNow(button.target, in: bound, includeOffscreen: true),
               !CFEqual(fresh.element, element), fresh.enabled, !fresh.secure,
               fresh.fingerprint == button.current.fingerprint, fresh.frame == button.current.frame,

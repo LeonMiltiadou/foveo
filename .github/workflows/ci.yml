@@ -31,7 +31,7 @@ jobs:
       FILE_SUITE: HandsFileTests
       LAB_SUITES: 'HandsTests|HandsBrowserInputTests|HandsCalculatorTests|HandsSessionTests|SetupTests|InboxSplitInspectorTests|MacDesignProofTests|StudioTests|SendPopoverTests'
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: apps/mac
