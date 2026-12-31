@@ -126,7 +126,7 @@ class Loopback {
       if (cmd.plan.steps.some(s => s.space === 'image')) binding.image_id = this.picture ?? 'none';
       if (this.surface === 'mac' && this.menuBundle) Object.assign(binding, { window: 77, bundle: this.menuBundle });
       const steps = cmd.plan.steps.map((step, index) => step.target?.ref
-        ? { i: index + 1, resolved: 'now', tier: 'write', ref: step.target.ref, fingerprint: `v1:${step.target.ref}` }
+        ? { i: index + 1, resolved: 'now', tier: 'write', ref: step.target.ref, role: 'textbox', name: 'Message', fingerprint: `v1:${step.target.ref}` }
         : { i: index + 1, resolved: 'late', tier: 'unknown', ...(step.target?.name === 'Nowhere' ? { missing: true } : {}) });
       // A low executor tier alone cannot make an arbitrary menu path safe.
       if (this.menuBundle && cmd.plan.steps[0].do === 'menu') steps[0] = { i: 1, resolved: 'now', tier: this.menuTier ?? 'write' };
@@ -418,6 +418,8 @@ try {
   assert.equal(preview.body.verdict, 'runnable');
   // A step that resolves only when it runs takes the tier its label words give it.
   assert.deepEqual(preview.body.steps.map((s) => [s.i, s.do, s.resolved, s.tier]), [[1, 'fill', 'now', 'write'], [2, 'press', 'late', 'write']]);
+  // A ref says nothing by itself, so the preview names the control the executor found for it.
+  assert.deepEqual(preview.body.steps.map((s) => [s.role, s.name]), [['textbox', 'Message'], [undefined, undefined]]);
   assert.deepEqual(preview.body.missing_steps, []);
   assert.equal(loopback.runs, before);
   check('preview_hash', { plan_hash: expected });
@@ -822,6 +824,8 @@ try {
   assert.equal(ran.body.status, 'done');
   assert.equal(ran.body.steps[0].target, 'window:77');
   assert.equal(ran.body.steps[5].target, 'window:77');
+  // A window a step just opened can be looked at at once, before the Mac next lists its windows.
+  assert.equal((await api('POST', '/v1/hands/look', tokens.run, { target: 'window:77' })).status, 200);
   // Policy: a denied app is blocked before anything runs; an ask-first app needs a decision.
   writePolicy({ enabled: true, deny_apps: ['freeform'] });
   const deniedApp = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'open', app: 'Freeform' }]));
