@@ -175,9 +175,9 @@ struct SendToAI: View {
         Task {
             defer { setBusy(false) }
             switch await Self.sendDirect(selected, to: target, keep: keep, onSent: onSent) {
-            case .gone:
-                // The popover says the place is gone and asks for another.
-                setPrepared(nil)
+            case .gone(let session), .notSaved(let session):
+                // The popover says what went wrong and, for a place that is gone, asks for another.
+                setPrepared(session)
                 showing = true
             case .saved(let receipt):
                 if placement == .editor || placement == .card || placement == .header {
@@ -185,16 +185,13 @@ struct SendToAI: View {
                                  target: receipt.targetName ?? target?.name,
                                  arrived: receipt.arrived(at: target))
                 }
-            case .notSaved(let session):
-                setPrepared(session)
-                showing = true
             }
         }
     }
 
     /// What one press of Send led to.
     enum Direct {
-        case gone
+        case gone(SendPopover.Session)
         case saved(BridgeReceipt)
         case notSaved(SendPopover.Session)
     }
@@ -209,7 +206,9 @@ struct SendToAI: View {
         board: NSPasteboard? = nil,
         onSent: (([Shot], Bool) -> Void)?
     ) async -> Direct {
-        if let target, await isGone(target, connect: connect ?? BridgeSettings.client) { return .gone }
+        if let target, await isGone(target, connect: connect ?? BridgeSettings.client) {
+            return .gone(.init(shots: shots, connect: connect ?? BridgeSettings.client))
+        }
         let result = await deliver(shots: shots, target: target, connect: connect, store: store, board: board)
         guard case .sent(let receipt) = result.outcome else { return .notSaved(result.session) }
         if receipt.arrived(at: target) { onSent?(shots, keep) }

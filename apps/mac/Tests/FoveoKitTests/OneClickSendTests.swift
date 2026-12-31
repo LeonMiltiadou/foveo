@@ -348,7 +348,7 @@ struct OneClickSendTests {
 
     /// One press of Send against a Hub with these answers. `called` is what makes a card or window say Sent.
     private func pressSend(targets: String, receipt: String) async throws
-        -> (result: SendToAI.Direct, called: Int, posted: Int) {
+        -> (result: SendToAI.Direct, called: Int, posted: Int, resolved: Int) {
         Outside.makeInert()
         let hub = try AnsweringHub(targets: targets, receipt: receipt)
         defer { hub.listener.cancel() }
@@ -357,24 +357,30 @@ struct OneClickSendTests {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         let shot = Shot(url: try makeCapture(folder, name: "Gone", pinNote: "Move this"))
-        var called = 0
+        var called = 0, resolved = 0
         let result = await SendToAI.sendDirect(
-            [shot], to: old, keep: false, connect: { client },
+            [shot], to: old, keep: false, connect: { resolved += 1; return client },
             store: LocalInboxStore(directory: folder.url.appendingPathComponent(".foveo")), board: board
         ) { _, _ in called += 1 }
-        return (result, called, hub.batches)
+        return (result, called, hub.batches, resolved)
     }
 
     @Test func aPlaceTheHubNoLongerListsStopsTheSend() async throws {
         let press = try await pressSend(targets: Self.missing, receipt: Self.went)
-        guard case .gone = press.result else { Issue.record("Expected gone, got \(press.result)"); return }
+        guard case .gone(let session) = press.result else { Issue.record("Expected gone, got \(press.result)"); return }
         #expect(press.called == 0 && press.posted == 0)
+        // The window opens with this answer. Asking again could fail, and then it would copy and queue unasked.
+        #expect(session.goneTarget == "Old project" && session.canSend && session.shots.count == 1)
+        guard case .connected(let targets) = session.state else { Issue.record("Expected a list, got \(session.state)"); return }
+        #expect(targets.map(\.name) == ["New project"])
     }
 
     @Test func aListedPlaceIsSent() async throws {
         let press = try await pressSend(targets: Self.listed, receipt: Self.went)
         guard case .saved(let receipt) = press.result else { Issue.record("Expected saved, got \(press.result)"); return }
         #expect(receipt.arrived(at: old) && press.called == 1 && press.posted == 1)
+        // Settings can move to another Hub meanwhile: the one that was asked is the one that is sent to.
+        #expect(press.resolved == 1)
     }
 
     /// The Hub answers a failed lookup with an empty list and an error. The place may well be there.
