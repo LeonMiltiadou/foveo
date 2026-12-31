@@ -167,7 +167,7 @@ extension HandsMacExecutor {
     /// every visible secure field and return honest `masking: "best_effort"` metadata.
     func picture(_ bound: Bound, _ request: HandsShot.Request, visual: HandsVision.Request? = nil, started: Int? = nil) -> Result<HandsShot.Shot, HandsShot.Failure> {
         guard !isSecureInputActive,
-              HandsGuard.stop(pid: bound.pid, window: bound.id, title: bound.title, chromeHands: chromeHands) == nil else {
+              HandsGuard.stop(pid: bound.pid, window: bound.id, title: bound.title, browsers: browsers) == nil else {
             return .failure(.unchecked)
         }
         guard let frame = windowFrame(bound) else { return .failure(.notOnScreen) }
@@ -284,7 +284,7 @@ extension HandsMacExecutor {
         let completed = ["done", "unconfirmed"].contains(status)
         if plan.string("proof") == (completed ? "final" : "on_stop") {
             guard let live, !handback, gate.isRunning, !isSecureInputActive, completed || status == "stopped",
-                  HandsGuard.stop(pid: live.pid, window: live.id, title: live.title, chromeHands: chromeHands) == nil else {
+                  HandsGuard.stop(pid: live.pid, window: live.id, title: live.title, browsers: browsers) == nil else {
                 if let bound {
                     stateLock.withLock {
                         if ends == planEnds, observations[bound.id]?.picture?.id == observed[bound.id]?.picture?.id {

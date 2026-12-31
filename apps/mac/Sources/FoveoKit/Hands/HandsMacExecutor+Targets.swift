@@ -297,7 +297,7 @@ extension HandsMacExecutor {
                       !CFEqual(focusedWin, bound.window) {
                 let winID = HandsAX.windowID(focusedWin) ?? 0
                 let winTitle = HandsAX.string(focusedWin, kAXTitleAttribute) ?? ""
-                if HandsGuard.stop(pid: bound.pid, window: winID, title: winTitle, chromeHands: chromeHands) == nil {
+                if HandsGuard.stop(pid: bound.pid, window: winID, title: winTitle, browsers: browsers) == nil {
                     blockerRoot = focusedWin
                     let cleanTitle = HandsAX.clean(winTitle, 40)
                     blockerLabel = cleanTitle.isEmpty ? "focused child window" : "focused '\(cleanTitle)'"

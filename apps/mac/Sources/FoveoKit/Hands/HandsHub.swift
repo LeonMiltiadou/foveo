@@ -376,6 +376,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         emit("executor.disconnected", ["executor": ex.id, "surface": ex.surface, "label": ex.label])
     }
 
+    private static var browserUnavailable: HandsError { HandsError(403, "browser_unavailable", HandsGuard.browserUnavailableText) }
     private var driverOnly: Bool { policy.policy.string("clients") == "driver-only" }
 
     /// Mac windows (and "mac", this Mac with no window yet) go to the Mac executor, tabs to the browser one.
@@ -398,7 +399,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         let surface = surface(for: target, wanted: wanted)
         // Every surface must stop for the person, and Chrome cannot see them use the Mac.
         if surface == "browser", driverOnly {
-            throw HandsError(403, "browser_unavailable", "With clients driver-only, Hands works in Mac apps only: a takeover does not reach Chrome yet.")
+            throw Self.browserUnavailable
         }
         var best: Executor?
         for ex in executors.values where ex.connected && ex.surface == surface {
@@ -564,7 +565,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         pending[id] = nil
         guard input["ok"] as? Bool == true else {
             let error = input["error"] as? String ?? "executor_error"
-            item.done(.failure(HandsError(502, "executor_error", error, extra: ["executor_error": error])))
+            item.done(.failure(error == Self.browserUnavailable.code ? Self.browserUnavailable
+                : HandsError(502, "executor_error", error, extra: ["executor_error": error])))
             return
         }
         let kind = item.command.string("kind")
@@ -930,7 +932,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         let inventory = executorOrder.compactMap { executors[$0] }.filter(\.connected).flatMap(\.liveTargets)
         let browserTabs = inventory.filter { $0.string("surface") == "browser" }
         let hiddenBrowserTabs = browserTabs.filter { ($0["active"] as? Bool) != true }.count
-        var browserSurface: JSONObject = ["available": enabled && browsers > 0, "executors": browsers]
+        var browserSurface: JSONObject = ["available": enabled && browsers > 0 && !driverOnly, "executors": browsers]
         if hiddenBrowserTabs > 0 { browserSurface["hidden_tabs"] = hiddenBrowserTabs }
         let windows = inventory.filter { $0.string("surface") == "mac" }
         let managed = windows.filter { ["launched", "opened"].contains($0.string("agent")) }

@@ -41,6 +41,7 @@ extension HandsMacExecutor {
         "system_security": "Hands never acts on the login window, security prompts or privacy settings.",
         "foveo_ui": "That target is part of Foveo itself.",
         "browser_window": "Chrome windows are driven by Foveo for Chrome. Use a tab: target.",
+        "browser_unavailable": HandsGuard.browserUnavailableText,
         "needs_accessibility": "That control ignores Accessibility and Foveo cannot use the pointer here. Ask the person to click it.",
         "expect_failed": "A check after the step failed. Fresh refs:",
         "assert_failed": "The check did not hold. Fresh refs:",

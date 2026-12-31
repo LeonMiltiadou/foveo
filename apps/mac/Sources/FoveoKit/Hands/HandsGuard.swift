@@ -30,6 +30,7 @@ enum HandsGuard {
         case systemSecurity = "system_security"
         case foveo = "foveo_ui"
         case browser = "browser_window"
+        case browserUnavailable = "browser_unavailable"
         case passwordManager = "password_manager"
     }
 
@@ -106,20 +107,33 @@ enum HandsGuard {
 
     static func isFoveo(_ bundle: String) -> Bool { bundle.hasPrefix("io.github.leonmiltiadou.foveo") }
 
-    /// A hard stop for this window, or nil. Chrome windows belong to Foveo for Chrome while it is connected
-    /// (`chromeHands`). Without it, and in every other Chromium browser (Dia, Arc, Edge, Brave), they are ordinary
-    /// Mac windows, so an agent is never blind.
-    static func stop(pid: pid_t, window: CGWindowID, title: String, chromeHands: Bool) -> Stop? {
-        stop(bundle: HandsWindows.bundleID(pid), own: pid == getpid(), window: window, title: title, chromeHands: chromeHands)
+    /// What Hands may do with a browser's windows.
+    enum Browsers {
+        case allowed
+        /// Foveo for Chrome is connected, so Chrome's windows are its alone.
+        case chromeTaken
+        /// With `clients: driver-only`, no browser yet: tabs cannot stop for the person, and windows are no way round that.
+        case refused
     }
 
-    static func stop(bundle: String, own: Bool, window: CGWindowID, title: String, chromeHands: Bool) -> Stop? {
+    /// A hard stop for this window, or nil. Chrome windows belong to Foveo for Chrome while it is connected
+    /// (`chromeTaken`). Without it, and in every other Chromium browser (Dia, Arc, Edge, Brave), they are ordinary
+    /// Mac windows, so an agent is never blind.
+    static func stop(pid: pid_t, window: CGWindowID, title: String, browsers: Browsers) -> Stop? {
+        stop(bundle: HandsWindows.bundleID(pid), own: pid == getpid(), window: window, title: title, browsers: browsers)
+    }
+
+    static func stop(bundle: String, own: Bool, window: CGWindowID, title: String, browsers: Browsers) -> Stop? {
         if own || isFoveo(bundle) {
             return isOwnAllowed(window) ? nil : .foveo
         }
         if systemSecurity.contains(bundle) { return .systemSecurity }
         if passwordManagers.contains(bundle) { return .passwordManager }
-        if chromeHands, HandsWindows.chromeBrowsers.contains(bundle) { return .browser }
+        switch browsers {
+        case .allowed: break
+        case .chromeTaken: if HandsWindows.chromeBrowsers.contains(bundle) { return .browser }
+        case .refused: if HandsMacExecutor.webBrowsers.contains(bundle) { return .browserUnavailable }
+        }
         if systemSettings.contains(bundle) {
             let lower = title.lowercased()
             if privatePanes.contains(where: lower.contains) { return .systemSecurity }
@@ -129,7 +143,8 @@ enum HandsGuard {
 
     /// A hard stop for an app before Foveo opens it: Foveo itself, the login window, security prompts and
     /// password managers.
-    static func stop(app bundle: String) -> Stop? {
+    static func stop(app bundle: String, browsers: Browsers = .allowed) -> Stop? {
+        if browsers == .refused, HandsMacExecutor.webBrowsers.contains(bundle) { return .browserUnavailable }
         if isFoveo(bundle) || bundle == Bundle.main.bundleIdentifier { return .foveo }
         if systemSecurity.contains(bundle) { return .systemSecurity }
         if passwordManagers.contains(bundle) { return .passwordManager }
@@ -150,12 +165,15 @@ enum HandsGuard {
         return "\(app) is a terminal: commands there can change anything, so it asks first."
     }
 
+    static let browserUnavailableText = "Hands cannot use Chrome or another browser in this setup yet, by tab or by window. Do not try again. Use another tool for web pages."
+
     static let text: [Stop: String] = [
         .secureInput: "Secure typing is on (a password prompt is open). Foveo hands it to the person and never types there.",
         .secureField: "That is a password field. Foveo hands it to the person and never types there.",
         .systemSecurity: "Hands never acts on the login window, security prompts or privacy settings.",
         .foveo: "That window is part of Foveo itself.",
         .browser: "Chrome windows are driven by Foveo for Chrome. Use a tab: target from hands_status.",
+        .browserUnavailable: browserUnavailableText,
         .passwordManager: "Hands never drives a password manager or Keychain Access. The person uses it.",
     ]
 }

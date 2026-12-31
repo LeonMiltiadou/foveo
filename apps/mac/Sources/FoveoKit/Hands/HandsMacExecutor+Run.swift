@@ -402,7 +402,7 @@ extension HandsMacExecutor {
                 }
             }
             catch let failure as Failure {
-                let status = ["foveo_ui", "system_security", "browser_window", "password_manager"].contains(failure.code) ? "denied" : "error"
+                let status = ["foveo_ui", "system_security", "browser_window", "browser_unavailable", "password_manager"].contains(failure.code) ? "denied" : "error"
                 return complete(finish(status, failure.code, context: Self.reasonText[failure.code]))
             }
         } else if liveInput, let firstStep = steps.first, Self.needsWindow(firstStep),
@@ -410,7 +410,7 @@ extension HandsMacExecutor {
                   let front = NSWorkspace.shared.frontmostApplication,
                   front.activationPolicy == .regular,
                   let bundle = front.bundleIdentifier,
-                  HandsGuard.stop(app: bundle) == nil {
+                  HandsGuard.stop(app: bundle, browsers: browsers) == nil {
             let frontBindable = (try? openCandidates([front.processIdentifier])) ?? []
             if frontBindable.isEmpty {
                 boundApp = (front.processIdentifier, front.localizedName ?? bundle, bundle)
@@ -562,7 +562,7 @@ extension HandsMacExecutor {
                 }
                 current.title = title ?? current.title
                 bound = current
-                if let hard = HandsGuard.stop(pid: current.pid, window: current.id, title: current.title, chromeHands: chromeHands) {
+                if let hard = HandsGuard.stop(pid: current.pid, window: current.id, title: current.title, browsers: browsers) {
                     stop = ("denied", hard.rawValue, nil, [])
                     break
                 }
@@ -675,7 +675,7 @@ extension HandsMacExecutor {
                         stop = ("stopped", "app_not_found", "No app called \"\(HandsAX.clean(query, 60))\" on this Mac.", [])
                         break
                     }
-                    if let hard = HandsGuard.stop(app: found.bundle) {
+                    if let hard = HandsGuard.stop(app: found.bundle, browsers: browsers) {
                         stop = ("denied", hard.rawValue, nil, [])
                         break
                     }
@@ -695,7 +695,7 @@ extension HandsMacExecutor {
                         stop = ("stopped", "app_not_found", "No app on this Mac opens web addresses.", [])
                         break
                     }
-                    if let hard = HandsGuard.stop(app: browser.bundle) {
+                    if let hard = HandsGuard.stop(app: browser.bundle, browsers: browsers) {
                         stop = ("denied", hard.rawValue, nil, [])
                         break
                     }
@@ -1879,7 +1879,7 @@ extension HandsMacExecutor {
             else { intro = Self.reasonText[stop.reason] ?? "Stopped: \(stop.reason)." }
             var parts = [stop.detail ?? "", intro]
             let sensitiveStop = valueCheck || changedAfterApproval
-                || ["secure_input", "secure_field", "system_security", "password_manager", "foveo_ui", "browser_window", "app_declined", "denied_app"].contains(stop.reason)
+                || ["secure_input", "secure_field", "system_security", "password_manager", "foveo_ui", "browser_window", "browser_unavailable", "app_declined", "denied_app"].contains(stop.reason)
             let explicitFull = plan.string("failure_context") == "full" && !sensitiveStop
             if !stop.candidates.isEmpty { parts.append(stop.candidates.joined(separator: "\n")) }
             else if intro.hasSuffix("Fresh refs:") || intro.hasSuffix("these refs:") || (explicitFull && stop.reason == "would_replace_selection") {

@@ -66,6 +66,9 @@ export class HandsError extends Error {
   }
 }
 
+const browserUnavailable = (): HandsError => new HandsError(403, 'browser_unavailable',
+  'Hands cannot use Chrome or another browser in this setup yet, by tab or by window. Do not try again. Use another tool for web pages.');
+
 // ---------- canonical JSON (RFC 8785) and hashing ----------
 
 export function canonicalJson(value: unknown): string {
@@ -658,7 +661,7 @@ export class HandsHub {
   private pickExecutor(target?: string, wanted?: Surface): Executor {
     const surface = this.surfaceFor(target, wanted);
     // Every surface must stop for the person, and Chrome cannot see them use the Mac.
-    if (surface === 'browser' && this.policy().clients === 'driver-only') throw new HandsError(403, 'browser_unavailable', 'With clients driver-only, Hands works in Mac apps only: a takeover does not reach Chrome yet.');
+    if (surface === 'browser' && this.policy().clients === 'driver-only') throw browserUnavailable();
     let best: Executor | undefined;
     for (const ex of this.executors.values()) {
       if (!ex.connected || ex.surface !== surface) continue;
@@ -763,7 +766,8 @@ export class HandsHub {
     clearTimeout(pending.timer);
     this.pending.delete(input.command_id);
     if (!input.ok) {
-      pending.reject(new HandsError(502, 'executor_error', input.error ?? 'executor_error', { executor_error: input.error }));
+      pending.reject(input.error === 'browser_unavailable' ? browserUnavailable()
+        : new HandsError(502, 'executor_error', input.error ?? 'executor_error', { executor_error: input.error }));
       return;
     }
     const schema = pending.command.kind === 'look' ? LookResultSchema
@@ -1064,7 +1068,7 @@ export class HandsHub {
       ...(error ? { policy_error: error } : {}),
       surfaces: {
         browser: {
-          available: policy.enabled && browser > 0,
+          available: policy.enabled && browser > 0 && policy.clients !== 'driver-only',
           executors: browser,
           ...(hiddenBrowserTabs > 0 ? { hidden_tabs: hiddenBrowserTabs } : {}),
         },

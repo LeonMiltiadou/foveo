@@ -147,12 +147,12 @@ extension HandsMacExecutor {
 
     func targets() -> [JSONObject] {
         let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let chrome = chromeHands
+        let browsers = self.browsers
         let displays = desktop.system.displays()
         let trusted = AXIsProcessTrusted()
         var seenFront = false
         return windows().compactMap { info -> JSONObject? in
-            guard HandsGuard.stop(pid: info.pid, window: info.id, title: info.title, chromeHands: chrome) == nil else { return nil }
+            guard HandsGuard.stop(pid: info.pid, window: info.id, title: info.title, browsers: browsers) == nil else { return nil }
             let visible = info.onScreen && HandsDesktop.display(of: info.bounds, in: displays) != nil
             var target: JSONObject = ["id": "window:\(info.id)", "surface": "mac", "app": String(info.app.prefix(200)), "on_screen": visible,
                                       "width": Int(info.bounds.width.rounded()), "height": Int(info.bounds.height.rounded())]
@@ -191,7 +191,7 @@ extension HandsMacExecutor {
             guard let modal = HandsWindows.modalInfo(id: number, in: onScreen) else { return false }
             info = modal
         }
-        guard HandsGuard.stop(pid: info.pid, window: info.id, title: info.title, chromeHands: chromeHands) == nil else {
+        guard HandsGuard.stop(pid: info.pid, window: info.id, title: info.title, browsers: browsers) == nil else {
             return false
         }
         if HandsWindows.isPanelService(bundle: HandsWindows.bundleID(info.pid)) { return true }
@@ -238,7 +238,7 @@ extension HandsMacExecutor {
     /// only for a run. Neither a look nor a preview moves windows.
     func bind(_ target: String?, bringForward: Bool, reading: Bool = false, keyboardOnly: Bool = false, allowed: () -> Bool = { true }) throws -> Bound {
         let windows = allWindows()
-        let chrome = chromeHands
+        let browsers = self.browsers
         let info: HandsWindows.Info
         if let target, target != "mac" {
             guard target.hasPrefix("window:"), let number = UInt32(target.dropFirst(7)) else { throw Failure(code: "window_closed") }
@@ -253,7 +253,7 @@ extension HandsMacExecutor {
             let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
             // The front document window, never a palette floating over it.
             let usable = HandsWindows.documents(windows, kinds: HandsWindows.kinds(windows))
-                .filter { $0.onScreen && HandsGuard.stop(pid: $0.pid, window: $0.id, title: $0.title, chromeHands: chrome) == nil }
+                .filter { $0.onScreen && HandsGuard.stop(pid: $0.pid, window: $0.id, title: $0.title, browsers: browsers) == nil }
             guard let found = usable.first(where: { $0.pid == front }) ?? usable.first else { throw Failure(code: "no_window") }
             info = found
         }
@@ -262,7 +262,7 @@ extension HandsMacExecutor {
         let initialApp = NSRunningApplication(processIdentifier: info.pid)
         let initialBundle = initialApp?.bundleIdentifier ?? ""
         if let stop = HandsGuard.stop(bundle: initialBundle, own: info.pid == getpid(), window: info.id,
-                                      title: info.title, chromeHands: chrome) { throw Failure(code: stop.rawValue) }
+                                      title: info.title, browsers: browsers) { throw Failure(code: stop.rawValue) }
         // A window the session tucked away comes back before anything else (a preview never moves anything).
         let parked = desktop.window(info.id).flatMap { $0.pid == info.pid && $0.tidy ? $0 : nil }
         if reading, !bringForward, parked?.parked != nil, !info.onScreen {
@@ -329,7 +329,7 @@ extension HandsMacExecutor {
         }
         let bundle = currentBundle.isEmpty ? initialBundle : currentBundle
         if let stop = HandsGuard.stop(bundle: bundle, own: info.pid == getpid(), window: info.id,
-                                      title: title, chromeHands: chrome) { throw Failure(code: stop.rawValue) }
+                                      title: title, browsers: browsers) { throw Failure(code: stop.rawValue) }
         if !info.onScreen, bringForward, !windowIsVisible(info.id, pid: info.pid) {
             _ = activateWindow(pid: info.pid, window: info.id, element: element, title: title.isEmpty ? info.title : title, allowed: allowed)
         }
@@ -541,7 +541,7 @@ extension HandsMacExecutor {
             if !documents.isEmpty {
                 let roles = Self.onOwner(window.pid) { HandsWindows.subroles(window.pid) }
                 for info in documents where roles[info.id] == "AXStandardWindow" && gate.isRunning && !gate.recentInput {
-                    guard HandsGuard.stop(pid: info.pid, window: info.id, title: info.title, chromeHands: chromeHands) == nil else { continue }
+                    guard HandsGuard.stop(pid: info.pid, window: info.id, title: info.title, browsers: browsers) == nil else { continue }
                     desktop.register(info.id, pid: info.pid, bundle: window.bundle, origin: .launched)
                 }
                 desktop.used(window.id)

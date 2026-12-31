@@ -188,7 +188,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     /// Whether Foveo for Chrome is connected as a browser executor: only then are Chromium windows its alone.
     func setChromeHands(_ check: (@Sendable () -> Bool)?) { stateLock.withLock { chromeHandsCheck = check } }
-    var chromeHands: Bool { (stateLock.withLock { chromeHandsCheck })?() ?? false }
+    var browsers: HandsGuard.Browsers {
+        driverOnly ? .refused : (stateLock.withLock { chromeHandsCheck })?() == true ? .chromeTaken : .allowed
+    }
 
     /// The policy, for the deny and ask lists when a plan opens an app the hub never saw.
     func setPolicy(_ store: HandsPolicyStore?) {

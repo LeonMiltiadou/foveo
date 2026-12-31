@@ -115,7 +115,9 @@ class Loopback {
   async handle(cmd) {
     // A Mac plan on "mac" has no window until its open brings one forward.
     const binding = this.surface === 'mac' ? { surface: 'mac' } : { surface: 'browser', origin: ORIGIN, tab: 7 };
-    if (cmd.kind === 'look') {
+    if (cmd.kind === 'look' && cmd.input.target === 'window:88') {
+      await this.post('result', { command_id: cmd.id, ok: false, error: 'browser_unavailable' });
+    } else if (cmd.kind === 'look') {
       await this.post('result', { command_id: cmd.id, ok: true, result: { generation: 4, binding, outline: 'textbox "Message" [g4:e2]\nbutton "Send" [g4:e3]' } });
     } else if (cmd.kind === 'preview') {
       this.previews.push(cmd.plan);
@@ -978,12 +980,15 @@ try {
   assert.equal((await resume(decide, 'h_second')).body.error, 'not_held');
   // With driver-only the browser is refused, since it cannot stop for the person. No target means the Mac.
   writePolicy({ enabled: true, clients: 'driver-only' });
-  for (const [path, body] of [['look', { target: 'tab:7' }], ['plans', notePlan('driver-tab', { target: 'tab:7' })],
+  await mac.post('event', { kind: 'targets', targets: [{ id: 'window:88', surface: 'mac', app: 'Google Chrome', title: 'A page', on_screen: true }] });
+  for (const [path, body] of [['look', { target: 'tab:7' }], ['look', { target: 'window:88' }], ['plans', notePlan('driver-tab', { target: 'tab:7' })],
     ['plans', { ...notePlan('driver-tab-preview', { target: 'tab:7' }), mode: 'preview' }]]) {
     const refused = await api('POST', `/v1/hands/${path}`, tokens.run, body);
     assert.deepEqual([refused.status, refused.body.error], [403, 'browser_unavailable'], JSON.stringify(refused.body));
+    assert.match(refused.body.message, /cannot use Chrome .* yet/);
   }
   assert.equal((await api('POST', '/v1/hands/look', tokens.run, {})).body.binding.surface, 'mac');
+  assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.surfaces.browser.available, false);
   writePolicy({ enabled: true });
   // A run that meets a password field leaves them the Mac, with driver-only. A preview never does.
   const handOvers = () => mac.sessions.filter((c) => c.op === 'hand_over').length;

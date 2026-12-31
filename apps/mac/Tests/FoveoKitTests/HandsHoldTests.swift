@@ -327,6 +327,37 @@ struct HandsHoldTests {
         #expect(try await rig.plan("next").body.string("error") == "paused_by_user")
     }
 
+    @Test(.timeLimit(.minutes(1))) func noBrowserIsReachedByAnyRoute() async throws {
+        let rig = try await Rig()
+        defer { rig.hub.stop() }
+        func app(_ name: String, _ bundle: String) -> HandsApps.Found { .init(url: URL(fileURLWithPath: "/Applications/\(name).app"), bundle: bundle, name: name) }
+        let apps = ["Finder": app("Finder", "com.apple.finder"), "Chrome": app("Chrome", "com.google.Chrome"), "Safari": app("Safari", "com.apple.Safari")]
+        let opened = HandsAtomic(0)
+        rig.executor.opener = HandsOpener(find: { apps[$0] }, handler: { _ in apps["Safari"] },
+                                          app: { _ in opened.value += 1; return .success([99999]) },
+                                          url: { _ in opened.value += 1; return .success([99999]) },
+                                          reopen: { _ in .failure(.init(code: "live_input_off")) }, running: { _ in true })
+        // By name or by a link, on its own or after another app.
+        for (index, step) in [["do": "open", "app": "Chrome"], ["do": "open", "app": "Safari"], ["do": "open", "url": "https://example.com"]].enumerated() {
+            for before in [[], [["do": "open", "app": "Finder"]]] {
+                opened.value = 0
+                let plan: JSONObject = ["intent": "Browse", "target": "mac", "request_id": "browse-\(index)-\(before.count)", "finish": "none", "steps": before + [step]]
+                let refused = try await rig.post("plans?wait=1", plan).body
+                #expect(refused.string("status") == "denied" && refused.string("reason") == "browser_unavailable", "\(refused)")
+                #expect(refused.string("context").contains("cannot use Chrome"))
+                #expect(opened.value == Int64(before.count))
+            }
+        }
+        // A window that is there already, or comes to the front mid-plan. Every look and step asks this first.
+        #expect(rig.executor.browsers == .refused)
+        for bundle in HandsMacExecutor.webBrowsers {
+            #expect(HandsGuard.stop(bundle: bundle, own: false, window: 1, title: "", browsers: .refused) == .browserUnavailable, "\(bundle)")
+        }
+        #expect(HandsGuard.stop(bundle: "com.apple.TextEdit", own: false, window: 1, title: "", browsers: .refused) == nil)
+        try rig.hub.policy(["clients": "mcp"])
+        #expect(rig.executor.browsers == .allowed)
+    }
+
     @Test(.timeLimit(.minutes(1))) func lateReportsNeverTakeYourTurnOffTheBar() {
         var machine = HandsSessionMachine()
         machine.apply(.takenOver(HandsMacExecutor.yours, byYou: true), now: 0)

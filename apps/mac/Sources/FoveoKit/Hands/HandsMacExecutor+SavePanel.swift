@@ -794,7 +794,7 @@ extension HandsMacExecutor {
                   HandsAX.pid(active) == bound.pid,
                   let activeID = HandsAX.windowID(active), activeID != bound.id,
                   HandsWindows.sheetElements(of: active).isEmpty,
-                  HandsGuard.stop(pid: bound.pid, window: activeID, title: HandsAX.string(active, kAXTitleAttribute) ?? "", chromeHands: false) == nil else {
+                  HandsGuard.stop(pid: bound.pid, window: activeID, title: HandsAX.string(active, kAXTitleAttribute) ?? "", browsers: .allowed) == nil else {
                 return nil
             }
             let role = HandsAX.string(active, kAXRoleAttribute) ?? ""
