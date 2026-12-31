@@ -712,7 +712,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
       const providedToken = extractAuthToken(req);
       const admin = verifyToken(token, providedToken);
       if (!admin && !authenticateDevice(providedToken)) {
-        logger.warn('auth', 'unauthorized', { path: safePath, routeKind: 'mcp', hasToken: Boolean(providedToken) });
+        logger.warn('auth', 'unauthorized', { path: safePath, routeKind: 'mcp', supplied: Boolean(providedToken) });
         sendJson(
           res,
           401,
@@ -852,7 +852,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
     ].includes(pathname);
     const caller = isAdmin ? 'admin' : deviceRoute && authenticateDevice(providedToken);
     if (!caller) {
-      logger.warn('auth', 'unauthorized', { path: safePath, routeKind: 'bridge', hasToken: Boolean(providedToken) });
+      logger.warn('auth', 'unauthorized', { path: safePath, routeKind: 'bridge', supplied: Boolean(providedToken) });
       sendJson(res, 401, { ok: false, error: 'Invalid or missing X-Foveo-Token header' }, origin);
       return;
     }
@@ -1381,10 +1381,11 @@ export async function startBridge(options: StartBridgeOptions): Promise<BridgeHa
       ctx.server.removeListener('error', onError);
       const address = ctx.server.address();
       const boundPort = typeof address === 'object' && address ? address.port : options.port;
+      const effectivePublicMode = Boolean(options.publicUrl) || !['127.0.0.1', 'localhost', '::1'].includes(host);
       logger.info('bridge', 'start.owner', {
         port: boundPort,
         host,
-        publicMode: Boolean(options.publicUrl),
+        publicMode: effectivePublicMode,
         targetsEnabled: Boolean(options.targetsUrl),
       });
       resolve({

@@ -218,15 +218,15 @@ test('bridge diagnostic logging records structured secret-safe events, rotates, 
     expect(hasEvent('bridge', 'start.owner')).toBe(true);
     expect(hasEvent('lifecycle', 'daemon.start')).toBe(true);
     expect(hasEvent('http', 'request', (e) => e.path === '/health' && e.status === 401)).toBe(true);
-    expect(hasEvent('auth', 'unauthorized', (e) => e.path === '/health')).toBe(true);
+    expect(hasEvent('auth', 'unauthorized', (e) => e.path === '/health' && e.supplied === true)).toBe(true);
     expect(hasEvent('auth', 'origin_refused', (e) => e.path === '/health')).toBe(true);
     expect(hasEvent('pairing', 'code.created')).toBe(true);
     expect(hasEvent('pairing', 'code.redeemed', (e) => e.ok === true)).toBe(true);
     expect(hasEvent('pairing', 'nonce.created')).toBe(true);
     expect(hasEvent('pairing', 'nonce.redeemed', (e) => e.ok === true)).toBe(true);
     expect(hasEvent('targets', 'fetch.ok', (e) => e.targetCount === 1)).toBe(true);
-    expect(hasEvent('dispatch', 'post.ok', (e) => e.status === 200)).toBe(true);
-    expect(hasEvent('dispatch', 'post.error', (e) => e.status === 503 && e.hasWebhookReason === true)).toBe(true);
+    expect(hasEvent('dispatch', 'post.ok', (e) => e.status === 200 && e.batchId === '#1')).toBe(true);
+    expect(hasEvent('dispatch', 'post.error', (e) => e.status === 503 && e.batchId === '#2' && e.hasWebhookReason === true)).toBe(true);
     expect(hasEvent('hands', 'route.error', (e) => e.status === 401 && e.reason === 'unauthorized')).toBe(true);
 
     // Strict secret & private content redaction assertions
@@ -252,7 +252,7 @@ test('bridge diagnostic logging records structured secret-safe events, rotates, 
       expect(rawLog).not.toContain(secret);
     }
 
-    // foveo logs --lines 5 returns last 5 JSON lines
+    // foveo logs --lines 5 returns last 5 JSON lines; non-integer operands are rejected
     const tailRes = await runBuiltCli(['logs', '--lines', '5'], { HOME: temp, FOVEO_DIR: storeDir });
     expect(tailRes.code).toBe(0);
     const tailLines = tailRes.stdout.trim().split('\n');
@@ -260,6 +260,8 @@ test('bridge diagnostic logging records structured secret-safe events, rotates, 
     for (const line of tailLines) {
       expect(() => JSON.parse(line)).not.toThrow();
     }
+    const badLines = await runBuiltCli(['logs', '--lines', '1.9'], { HOME: temp, FOVEO_DIR: storeDir });
+    expect(badLines.code).not.toBe(0);
 
     // 3. Unwritable log location must NEVER crash or break bridge operation
     fs.mkdirSync(unwritableStoreDir, { recursive: true, mode: 0o700 });
@@ -309,17 +311,21 @@ test('bridge diagnostic logging records structured secret-safe events, rotates, 
 
 test('extension records bounded secret-safe diagnostics and Copy diagnostics works from the popup', async () => {
   const temp = makeTempDir('fvo-diag-ext-');
-  const app = await startSampleAppServer();
-  const webhook = await startTargetsWebhook();
-  const browser = await launchChromiumWithExtension(path.join(temp, 'profile'));
-  const daemon = await startBuiltDaemon({
-    homeDir: temp,
-    storeDir: path.join(temp, 'store'),
-    port: await getFreePort(),
-    targetsUrl: webhook.url,
-  });
+  let app: Awaited<ReturnType<typeof startSampleAppServer>> | undefined;
+  let webhook: WebhookFixture | undefined;
+  let browser: Awaited<ReturnType<typeof launchChromiumWithExtension>> | undefined;
+  let daemon: Awaited<ReturnType<typeof startBuiltDaemon>> | undefined;
 
   try {
+    app = await startSampleAppServer();
+    webhook = await startTargetsWebhook();
+    browser = await launchChromiumWithExtension(path.join(temp, 'profile'));
+    daemon = await startBuiltDaemon({
+      homeDir: temp,
+      storeDir: path.join(temp, 'store'),
+      port: await getFreePort(),
+      targetsUrl: webhook.url,
+    });
     const { context, serviceWorker, extensionId } = browser;
     await context.grantPermissions(['clipboard-read', 'clipboard-write'], {
       origin: new URL(app.url).origin,
@@ -396,6 +402,7 @@ test('extension records bounded secret-safe diagnostics and Copy diagnostics wor
     expect(copied).toContain('health check.ok');
     expect(copied).toContain('targets fetch.ok');
     expect(copied).toContain('pins send.ok');
+    expect(copied).toContain('batchId="#1"');
 
     // Verify zero secret or page-content leakage in both copied report and raw storage
     const storedDiag = await serviceWorker.evaluate(async () => {
@@ -439,10 +446,10 @@ test('extension records bounded secret-safe diagnostics and Copy diagnostics wor
       });
     }).toBe(200);
   } finally {
-    await browser.close();
-    await daemon.stop();
-    await webhook.close();
-    await app.close();
+    await browser?.close();
+    await daemon?.stop();
+    await webhook?.close();
+    await app?.close();
     removeDirSafe(temp);
   }
 });

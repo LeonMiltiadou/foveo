@@ -35,7 +35,7 @@ const FORBIDDEN_KEY_PART_RE =
 const URL_RE = /\bhttps?:\/\/[^\s"'<>]+/gi;
 const BEARER_RE = /\bBearer\s+\S+/gi;
 const HANDS_TOKEN_RE = /\bfvh_[a-f0-9]+\b/gi;
-const HEADER_SECRET_RE = /\b(x-foveo-token|x-pin-token|authorization|cookie)\s*[:=]\s*\S+/gi;
+const HEADER_SECRET_RE = /\b(x-foveo-token|x-pin-token|authorization|cookie)\s*[:=].*/gi;
 const LONG_HEX_SECRET_RE = /\b[a-f0-9]{24,}\b/gi;
 const PAIR_CODE_RE = /\b[A-HJ-NP-Z2-9]{3}-[A-HJ-NP-Z2-9]{3}\b/g;
 const DATA_IMAGE_RE = /data:image\/[^,\s]+,[^\s"']+/gi;
@@ -81,6 +81,8 @@ function isForbiddenKey(key: string): boolean {
   return FORBIDDEN_KEY_RE.test(key) || FORBIDDEN_KEY_PART_RE.test(key);
 }
 
+const CANONICAL_BATCH_ID_RE = /^#[1-9]\d*$/;
+
 export function sanitizeDiagnosticDetail(detail?: DiagnosticFields): Record<string, string | number | boolean> | undefined {
   if (!detail) return undefined;
   const clean: Record<string, string | number | boolean> = {};
@@ -96,6 +98,11 @@ export function sanitizeDiagnosticDetail(detail?: DiagnosticFields): Record<stri
         count += 1;
       }
     } else if (typeof value === 'string') {
+      if (key === 'batchId' && CANONICAL_BATCH_ID_RE.test(value.trim())) {
+        clean[key] = value.trim();
+        count += 1;
+        continue;
+      }
       const sanitized = sanitizeDiagnosticString(value);
       if (sanitized !== '') {
         clean[key] = sanitized;

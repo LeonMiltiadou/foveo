@@ -21,7 +21,7 @@ const FORBIDDEN_KEY_PART_RE =
 const URL_RE = /\bhttps?:\/\/[^\s"'<>]+/gi;
 const BEARER_RE = /\bBearer\s+\S+/gi;
 const HANDS_TOKEN_RE = /\bfvh_[a-f0-9]+\b/gi;
-const HEADER_SECRET_RE = /\b(x-foveo-token|x-pin-token|authorization|cookie)\s*[:=]\s*\S+/gi;
+const HEADER_SECRET_RE = /\b(x-foveo-token|x-pin-token|authorization|cookie)\s*[:=].*/gi;
 const LONG_HEX_SECRET_RE = /\b[a-f0-9]{24,}\b/gi;
 const PAIR_CODE_RE = /\b[A-HJ-NP-Z2-9]{3}-[A-HJ-NP-Z2-9]{3}\b/g;
 const DATA_IMAGE_RE = /data:image\/[^,\s]+,[^\s"']+/gi;
@@ -98,6 +98,8 @@ export function isForbiddenLogKey(key: string): boolean {
   return FORBIDDEN_KEY_RE.test(key) || FORBIDDEN_KEY_PART_RE.test(key);
 }
 
+const CANONICAL_BATCH_ID_RE = /^#[1-9]\d*$/;
+
 export function sanitizeLogFields(fields?: LogFields): Record<string, string | number | boolean> {
   if (!fields) return {};
   const clean: Record<string, string | number | boolean> = {};
@@ -110,6 +112,10 @@ export function sanitizeLogFields(fields?: LogFields): Record<string, string | n
     } else if (typeof value === 'number') {
       if (Number.isFinite(value)) clean[key] = value;
     } else if (typeof value === 'string') {
+      if (key === 'batchId' && CANONICAL_BATCH_ID_RE.test(value.trim())) {
+        clean[key] = value.trim();
+        continue;
+      }
       const sanitized = sanitizeLogString(value);
       if (sanitized !== '') clean[key] = sanitized;
     }
@@ -201,22 +207,66 @@ export class DiagnosticLogger {
     if (!stat) return true;
     if (stat.size + nextBytes <= this.maxBytes) return false;
 
-    if (this.maxFiles <= 1) {
-      fs.rmSync(this.logPath, { force: true });
-      return true;
+    const lockPath = path.join(this.logsDir, '.rotate.lock');
+    let lockFd: number | undefined;
+    try {
+      lockFd = fs.openSync(lockPath, 'wx', 0o600);
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === 'EEXIST') {
+        // Recover stale lock left by a crashed process; otherwise let the other writer finish rotating.
+        const lockStat = fs.statSync(lockPath, { throwIfNoEntry: false });
+        if (lockStat && Date.now() - lockStat.mtimeMs > 10_000) {
+          fs.rmSync(lockPath, { force: true });
+          try {
+            lockFd = fs.openSync(lockPath, 'wx', 0o600);
+          } catch {
+            return false;
+          }
+        } else {
+          return false;
+        }
+      } else {
+        return false;
+      }
     }
 
-    for (let i = this.maxFiles - 1; i >= 1; i -= 1) {
-      const src = i === 1 ? this.logPath : `${this.logPath}.${i - 1}`;
-      const dst = `${this.logPath}.${i}`;
-      if (i === this.maxFiles - 1) {
-        fs.rmSync(dst, { force: true });
+    try {
+      // Re-check size after acquiring the lock so two concurrent writers never double-rotate.
+      const freshStat = fs.statSync(this.logPath, { throwIfNoEntry: false });
+      if (!freshStat) return true;
+      if (freshStat.size + nextBytes <= this.maxBytes) return false;
+
+      if (this.maxFiles <= 1) {
+        fs.rmSync(this.logPath, { force: true });
+        return true;
       }
-      if (fs.existsSync(src)) {
-        fs.renameSync(src, dst);
+
+      for (let i = this.maxFiles - 1; i >= 1; i -= 1) {
+        const src = i === 1 ? this.logPath : `${this.logPath}.${i - 1}`;
+        const dst = `${this.logPath}.${i}`;
+        if (i === this.maxFiles - 1) {
+          fs.rmSync(dst, { force: true });
+        }
+        try {
+          fs.renameSync(src, dst);
+        } catch (renameErr: unknown) {
+          if ((renameErr as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+            throw renameErr;
+          }
+        }
+      }
+      return true;
+    } finally {
+      if (lockFd !== undefined) {
+        try {
+          fs.closeSync(lockFd);
+        } catch {
+          // ignore
+        }
+        fs.rmSync(lockPath, { force: true });
       }
     }
-    return true;
   }
 }
 

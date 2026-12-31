@@ -369,8 +369,9 @@ async function main(): Promise<void> {
     }
     let maxLines = 100;
     if (logValues.lines !== undefined) {
-      const parsed = Number.parseInt(logValues.lines, 10);
-      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 10_000) {
+      const trimmed = logValues.lines.trim();
+      const parsed = /^\d+$/.test(trimmed) ? Number(trimmed) : NaN;
+      if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 10_000) {
         throw new Error(`Invalid --lines value "${logValues.lines}" (expected 1..10000)`);
       }
       maxLines = parsed;

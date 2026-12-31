@@ -653,7 +653,7 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
         const health = await checkBridgeHealth(saved);
         void recordDiagnostic('info', 'pairing', 'settings.saved', {
           host: safeHost(saved.serverUrl),
-          hasToken: Boolean(saved.token),
+          configured: Boolean(saved.token),
           healthStatus: health.status,
         });
         sendResponse({ health });
