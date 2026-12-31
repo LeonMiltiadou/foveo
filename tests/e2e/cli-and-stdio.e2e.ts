@@ -1,3 +1,4 @@
+import { type ChildProcess, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -661,6 +662,53 @@ test('shared stdio session promotes to bridge owner when the original owner exit
   } finally {
     await client2.close().catch(() => {});
     await client1.close().catch(() => {});
+    removeDirSafe(temp);
+  }
+});
+
+test('a daemon gets its port back from the agent sessions that took it, and they carry on through it', async () => {
+  const temp = makeTempDir('fvo-step-aside-');
+  const storeDir = path.join(temp, 'store');
+  const port = await getFreePort();
+  const env = { ...process.env, FOVEO_DIR: storeDir, FOVEO_PORT: String(port) };
+  const clients: Client[] = [];
+  let daemon: ChildProcess | undefined;
+  try {
+    let stderr = '';
+    for (const name of ['first-window', 'second-window', 'third-window']) {
+      const transport = new StdioClientTransport({ command: process.execPath, args: [MCP_CLI_PATH, '--port', String(port)], env, stderr: 'pipe' });
+      transport.stderr?.on('data', (chunk: Buffer | string) => { stderr += chunk.toString(); });
+      const client = new Client({ name, version: '1.0.0' });
+      clients.push(client);
+      await client.connect(transport);
+    }
+    expect(stderr).toContain('Bridge listening');
+
+    let said = '';
+    const start = () => {
+      const child = spawn(process.execPath, [MCP_CLI_PATH, '--daemon', '--port', String(port)], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+      child.stderr!.on('data', (chunk: Buffer) => { said += chunk.toString(); });
+      return child;
+    };
+    daemon = start();
+    await expect.poll(() => said, { timeout: 12_000 }).toContain('Daemon listening');
+    expect(stderr).toContain('to a Foveo daemon');
+
+    // The sessions keep their tools, those that go through the bridge included, and leave the daemon its port.
+    for (const client of clients) {
+      expect((await client.callTool({ name: 'get_pins', arguments: {} })).isError).toBeFalsy();
+      await expect.poll(async () => (await client.callTool({ name: 'pair_device', arguments: {} })).isError ?? false, { timeout: 8_000 }).toBe(false);
+    }
+
+    // One daemon never takes the port from another.
+    said = '';
+    const second = start();
+    const code = await new Promise((resolve) => second.once('exit', resolve));
+    expect([code, said]).toEqual([1, expect.stringContaining('Another Foveo bridge is already running')]);
+    expect(daemon.exitCode).toBeNull();
+  } finally {
+    for (const client of clients) await client.close().catch(() => {});
+    daemon?.kill();
     removeDirSafe(temp);
   }
 });
