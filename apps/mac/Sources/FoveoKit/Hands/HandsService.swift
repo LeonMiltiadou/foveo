@@ -200,6 +200,7 @@ final class HandsService {
     /// Turns Hands on or off for every client on this Mac (writes `~/.foveo/hands.json`).
     func setEnabled(_ on: Bool) throws {
         _ = try policy.write(["enabled": on], store: LocalInboxStore(directory: policy.directory))
+        DiagnosticLog.info("hands", "enabled.changed", ["enabled": .bool(on)])
         refresh()
         NotificationCenter.default.post(name: .foveoSettingsChanged, object: nil)
     }
@@ -256,6 +257,7 @@ final class HandsRemoteExecutor: HandsExecutorSink, @unchecked Sendable {
 
     func start() {
         lock.withLock { running = true }
+        DiagnosticLog.info("hands", "remote.started", ["host": .string(DiagnosticFileLogger.safeHost(from: base) ?? "unknown")])
         task = Task.detached(priority: .utility) { [weak self] in await self?.loop() }
         watcher = Task.detached(priority: .utility) { [weak self] in await self?.watchBrowsers() }
     }
@@ -276,7 +278,14 @@ final class HandsRemoteExecutor: HandsExecutorSink, @unchecked Sendable {
     /// result or event (the session bar keeps reporting) must never start a task on an invalidated session,
     /// which raises an uncaught exception.
     func stop() {
-        lock.withLock { running = false }
+        let wasRunning = lock.withLock { () -> Bool in
+            let prev = running
+            running = false
+            return prev
+        }
+        if wasRunning {
+            DiagnosticLog.info("hands", "remote.stopped")
+        }
         task?.cancel()
         watcher?.cancel()
         session.getAllTasks { $0.forEach { $0.cancel() } }
@@ -318,11 +327,21 @@ final class HandsRemoteExecutor: HandsExecutorSink, @unchecked Sendable {
                 let label = Self.label.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "Foveo"
                 let (data, response) = try await session.data(for: try request("/v1/hands/executor/poll?surface=mac&label=\(label)"))
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-                if status == 401 { lock.withLock { token = nil } }
+                if status == 401 {
+                    lock.withLock { token = nil }
+                    DiagnosticLog.warn("hands", "remote.unauthorized", ["status": .int(status)])
+                }
                 // The hub takes events once this poll has introduced the Mac to it, a restarted hub included.
-                if [200, 204].contains(status), !announced { announced = true; executor.announceSession() }
+                if [200, 204].contains(status), !announced {
+                    announced = true
+                    DiagnosticLog.info("hands", "remote.connected")
+                    executor.announceSession()
+                }
                 if status == 204 { failures = 0; continue }
                 guard status == 200, let command = try JSONSerialization.jsonObject(with: data) as? JSONObject else {
+                    if failures == 0 {
+                        DiagnosticLog.warn("hands", "remote.poll_error", ["status": .int(status)])
+                    }
                     failures += 1
                     try? await Task.sleep(nanoseconds: UInt64(min(failures, 10)) * 500_000_000)
                     continue
@@ -337,6 +356,9 @@ final class HandsRemoteExecutor: HandsExecutorSink, @unchecked Sendable {
                 }
                 executor.receive(command)
             } catch {
+                if failures == 0, !(error is CancellationError) {
+                    DiagnosticLog.warn("hands", "remote.poll_error", ["reason": .string("network_error")])
+                }
                 failures += 1
                 try? await Task.sleep(nanoseconds: UInt64(min(failures, 10)) * 500_000_000)
             }

@@ -339,7 +339,48 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             lastPrune = Date()
             policy.pruneLog()
         }
+        mirrorDiagnosticEvent(kind: kind, data: data)
         onChange?()
+    }
+
+    private func mirrorDiagnosticEvent(kind: String, data: JSONObject) {
+        switch kind {
+        case "executor.connected", "executor.disconnected":
+            var fields: [String: DiagnosticValue] = [:]
+            if let surface = data["surface"] as? String { fields["surface"] = .string(surface) }
+            DiagnosticLog.info("hands", kind, fields)
+        case "session.state":
+            var fields: [String: DiagnosticValue] = [:]
+            if let state = data["state"] as? String { fields["state"] = .string(state) }
+            if let by = data["by"] as? String { fields["by"] = .string(by) }
+            if let handback = data["handback"] as? String { fields["handback"] = .string(handback) }
+            if let surface = data["surface"] as? String { fields["surface"] = .string(surface) }
+            DiagnosticLog.info("hands", "session.state", fields)
+        case "plan.received":
+            var fields: [String: DiagnosticValue] = [:]
+            if let planId = data["plan_id"] as? String { fields["planId"] = .string(planId) }
+            if let verdict = data["verdict"] as? String { fields["verdict"] = .string(verdict) }
+            if let steps = data["steps"] as? [Any] { fields["stepCount"] = .int(steps.count) }
+            DiagnosticLog.info("hands", "plan.received", fields)
+        case "plan.paused", "plan.resumed", "human.took_over":
+            var fields: [String: DiagnosticValue] = [:]
+            if let planId = data["plan_id"] as? String { fields["planId"] = .string(planId) }
+            if let by = data["by"] as? String { fields["by"] = .string(by) }
+            if let reason = data["reason"] as? String { fields["reason"] = .string(reason) }
+            if let surface = data["surface"] as? String { fields["surface"] = .string(surface) }
+            DiagnosticLog.info("hands", kind, fields)
+        case "plan.finished":
+            var fields: [String: DiagnosticValue] = [:]
+            let status = data["status"] as? String
+            if let planId = data["plan_id"] as? String { fields["planId"] = .string(planId) }
+            if let status { fields["status"] = .string(status) }
+            if let reason = data["reason"] as? String { fields["reason"] = .string(reason) }
+            if let steps = data["steps"] as? [Any] { fields["stepCount"] = .int(steps.count) }
+            let level: DiagnosticLog.Level = status == "error" ? .error : (status == "denied" || status == "unconfirmed") ? .warn : .info
+            DiagnosticLog.record(level, "hands", "plan.finished", fields)
+        default:
+            break
+        }
     }
 
     private func frame(_ event: Event) -> String {

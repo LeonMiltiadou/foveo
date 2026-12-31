@@ -118,8 +118,26 @@ extension BridgeClient {
 
     func targets() async throws -> [BridgeTarget] {
         struct List: Decodable { let enabled: Bool; let targets: [BridgeTarget] }
-        let list: List = try await fetch("targets")
-        return list.enabled ? list.targets : []
+        let started = CFAbsoluteTimeGetCurrent()
+        let host = DiagnosticFileLogger.safeHost(from: base) ?? "unknown"
+        do {
+            let list: List = try await fetch("targets")
+            let result = list.enabled ? list.targets : []
+            DiagnosticLog.info("bridge", "targets.ok", [
+                "host": .string(host),
+                "enabled": .bool(list.enabled),
+                "count": .int(result.count),
+                "ms": .int(Int((CFAbsoluteTimeGetCurrent() - started) * 1000)),
+            ])
+            return result
+        } catch {
+            DiagnosticLog.warn("bridge", "targets.failed", [
+                "host": .string(host),
+                "reason": .string(String(describing: error)),
+                "ms": .int(Int((CFAbsoluteTimeGetCurrent() - started) * 1000)),
+            ])
+            throw error
+        }
     }
 
     var inboxLocation: String {
@@ -147,14 +165,35 @@ extension BridgeClient {
             let handsEnabled: Bool?
             let handsBrowserConnected: Bool?
         }
-        let health: Health = try await fetch("health")
-        guard health.ok, health.service == "foveo" else { throw BridgeError.rejected }
-        return HubHealth(
-            version: health.version?.trimmingCharacters(in: .whitespacesAndNewlines),
-            clients: health.connectedClients?.map(\.name) ?? [],
-            handsEnabled: health.handsEnabled,
-            handsBrowserConnected: health.handsBrowserConnected
-        )
+        let started = CFAbsoluteTimeGetCurrent()
+        let host = DiagnosticFileLogger.safeHost(from: base) ?? "unknown"
+        do {
+            let health: Health = try await fetch("health")
+            guard health.ok, health.service == "foveo" else { throw BridgeError.rejected }
+            let version = health.version?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let clients = health.connectedClients?.map(\.name) ?? []
+            var fields: [String: DiagnosticValue] = [
+                "host": .string(host),
+                "clientCount": .int(clients.count),
+                "ms": .int(Int((CFAbsoluteTimeGetCurrent() - started) * 1000)),
+            ]
+            if let version, !version.isEmpty { fields["hubVersion"] = .string(version) }
+            if let handsEnabled = health.handsEnabled { fields["handsEnabled"] = .bool(handsEnabled) }
+            DiagnosticLog.info("bridge", "health.ok", fields)
+            return HubHealth(
+                version: version,
+                clients: clients,
+                handsEnabled: health.handsEnabled,
+                handsBrowserConnected: health.handsBrowserConnected
+            )
+        } catch {
+            DiagnosticLog.warn("bridge", "health.failed", [
+                "host": .string(host),
+                "reason": .string(String(describing: error)),
+                "ms": .int(Int((CFAbsoluteTimeGetCurrent() - started) * 1000)),
+            ])
+            throw error
+        }
     }
 
     func batches() async throws -> [BatchSummary] {
@@ -210,10 +249,28 @@ extension BridgeClient {
     var isDefaultInbox: Bool { base.absoluteString == BridgeSettings.defaultURL }
 
     func send(_ batch: DesktopBatch) async throws -> BridgeReceipt {
-        if isDefaultInbox { try await verifyLocalBridge() }
-        let receipt: BridgeReceipt = try await fetch("captures", body: batch.encoded())
-        guard !receipt.prompt.isEmpty, !receipt.batchId.isEmpty else { throw BridgeError.rejected }
-        return receipt
+        let started = CFAbsoluteTimeGetCurrent()
+        let host = DiagnosticFileLogger.safeHost(from: base) ?? "unknown"
+        do {
+            if isDefaultInbox { try await verifyLocalBridge() }
+            let receipt: BridgeReceipt = try await fetch("captures", body: batch.encoded())
+            guard !receipt.prompt.isEmpty, !receipt.batchId.isEmpty else { throw BridgeError.rejected }
+            var fields: [String: DiagnosticValue] = [
+                "host": .string(host),
+                "batchId": .string(receipt.batchId),
+                "ms": .int(Int((CFAbsoluteTimeGetCurrent() - started) * 1000)),
+            ]
+            if let dispatched = receipt.dispatched { fields["dispatched"] = .bool(dispatched) }
+            DiagnosticLog.info("capture", "send.ok", fields)
+            return receipt
+        } catch {
+            DiagnosticLog.warn("capture", "send.failed", [
+                "host": .string(host),
+                "reason": .string(String(describing: error)),
+                "ms": .int(Int((CFAbsoluteTimeGetCurrent() - started) * 1000)),
+            ])
+            throw error
+        }
     }
 }
 
@@ -246,21 +303,46 @@ struct PairLink {
     }
 
     func redeem() async throws -> String {
+        let started = CFAbsoluteTimeGetCurrent()
+        let host = DiagnosticFileLogger.safeHost(from: url) ?? "unknown"
         var request = URLRequest(url: url.appendingPathComponent("pair/redeem"), timeoutInterval: 10)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(["code": code])
-        let (data, response) = try await BridgeClient.session.data(for: request)
-        switch (response as? HTTPURLResponse)?.statusCode {
-        case 429: throw PairError.limited
-        case 401: throw PairError.expired
+        let (data, response): (Data, URLResponse)
+        do {
+            (data, response) = try await BridgeClient.session.data(for: request)
+        } catch {
+            DiagnosticLog.warn("pairing", "code.redeemed", [
+                "host": .string(host),
+                "ok": .bool(false),
+                "reason": .string("network_error"),
+                "ms": .int(Int((CFAbsoluteTimeGetCurrent() - started) * 1000)),
+            ])
+            throw error
+        }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let ms = Int((CFAbsoluteTimeGetCurrent() - started) * 1000)
+        switch status {
+        case 429:
+            DiagnosticLog.warn("pairing", "code.redeemed", ["host": .string(host), "ok": .bool(false), "status": .int(status), "reason": .string("rate_limited"), "ms": .int(ms)])
+            throw PairError.limited
+        case 401:
+            DiagnosticLog.warn("pairing", "code.redeemed", ["host": .string(host), "ok": .bool(false), "status": .int(status), "reason": .string("expired"), "ms": .int(ms)])
+            throw PairError.expired
         case 200:
             struct Result: Decodable { let ok: Bool; let token: String }
             guard let result = try? JSONDecoder().decode(Result.self, from: data), result.ok,
                   result.token.count >= 16, result.token.rangeOfCharacter(from: .controlCharacters) == nil
-            else { throw BridgeError.rejected }
+            else {
+                DiagnosticLog.warn("pairing", "code.redeemed", ["host": .string(host), "ok": .bool(false), "status": .int(status), "reason": .string("invalid_payload"), "ms": .int(ms)])
+                throw BridgeError.rejected
+            }
+            DiagnosticLog.info("pairing", "code.redeemed", ["host": .string(host), "ok": .bool(true), "ms": .int(ms)])
             return result.token
-        default: throw BridgeError.rejected
+        default:
+            DiagnosticLog.warn("pairing", "code.redeemed", ["host": .string(host), "ok": .bool(false), "status": .int(status), "reason": .string("rejected"), "ms": .int(ms)])
+            throw BridgeError.rejected
         }
     }
 

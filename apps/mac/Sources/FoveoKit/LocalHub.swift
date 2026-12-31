@@ -80,10 +80,12 @@ final class LocalHub: @unchecked Sendable {
                             let routes = HubRoutes(port: port, store: self.store, token: token)
                             routes.provider = self.provider
                             self.routes = routes
+                            DiagnosticLog.info("bridge", "local_hub.started", ["port": .int(Int(port))])
                             pending.resume(returning: routes.base)
                         case .failed, .cancelled, .waiting:
                             startup.pending = nil
                             server?.cancel()
+                            DiagnosticLog.warn("bridge", "local_hub.failed", ["reason": .string("listener_unavailable")])
                             pending.resume(throwing: BridgeError.unreachable)
                         default: break
                         }
@@ -95,12 +97,17 @@ final class LocalHub: @unchecked Sendable {
     }
 
     func stop() {
-        queue.sync {
+        let hadListener = queue.sync { () -> Bool in
+            let active = listener != nil
             listener?.cancel()
             listener = nil
             for link in Array(links.values) { link.close(.shutdown) }
             links.removeAll()
             routes = nil
+            return active
+        }
+        if hadListener {
+            DiagnosticLog.info("bridge", "local_hub.stopped")
         }
     }
 

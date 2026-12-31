@@ -21,13 +21,19 @@ enum ScreenshotSaver {
                 }.value
                 let ms = Int((CFAbsoluteTimeGetCurrent() - started) * 1000)
                 Log.capture.info("saved file=\(url.lastPathComponent, privacy: .public) pixels=\(image.width)x\(image.height) ms=\(ms)")
+                DiagnosticFileLogger.shared.write(level: "info", subsystem: "capture", event: "saved", fields: [
+                    "width": .int(image.width),
+                    "height": .int(image.height),
+                    "ms": .int(ms),
+                    "pin": .bool(pin),
+                ])
                 ShotStore.shared.addCapture(url, source: source)
                 if pin {
                     let shot = ShotStore.shared.shots.first { $0.url == url } ?? Shot(url: url)
                     EditorWindowController.open(shot, pin: true)
                 }
             } catch {
-                Log.capture.error("save.failed error=\(error.localizedDescription, privacy: .public)")
+                DiagnosticLog.error("capture", "save.failed", ["reason": .string(String(describing: type(of: error)))])
                 NSSound.beep()
             }
         }

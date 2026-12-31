@@ -29,6 +29,7 @@ struct BridgeControls: View {
     @AppStorage(BrowserLink.key) private var lastBrowserLink: String?
     @State private var refreshID = 0
     @State private var checkedDestination: String?
+    @State private var copiedDiagnostics = false
     @FocusState private var codeFocused: Bool
 
     var body: some View {
@@ -558,6 +559,29 @@ struct BridgeControls: View {
             Text("Connect to another Hub manually")
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(FoveoTheme.secondary)
+        }
+        .overlay(alignment: .topTrailing) {
+            HStack(spacing: 12) {
+                Button("Open Logs") { DiagnosticLog.openLogsFolder() }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(FoveoTheme.secondary)
+                Button(copiedDiagnostics ? "Copied" : "Copy Diagnostics") {
+                    DiagnosticLog.copyDiagnosticsToClipboard(
+                        bridgeAddress: setup.saved,
+                        hubVersion: setup.hubVersion,
+                        handsEnabled: setup.handsEnabled
+                    )
+                    copiedDiagnostics = true
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 2_000_000_000)
+                        copiedDiagnostics = false
+                    }
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(FoveoTheme.secondary)
+            }
         }
         .onChange(of: setup.manualHint) {
             if setup.manualHint != nil { codeFocused = true }
