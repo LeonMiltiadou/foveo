@@ -95,8 +95,12 @@ final class HandsService {
         for (center, name, why) in [(workspace, NSWorkspace.willSleepNotification, HandsGate.Reason.sleep),
                                     (workspace, NSWorkspace.sessionDidResignActiveNotification, .lock),
                                     (DistributedNotificationCenter.default() as NotificationCenter, Notification.Name("com.apple.screenIsLocked"), .lock)] {
-            awayObservers.append(center.addObserver(forName: name, object: nil, queue: nil) { _ in executor.gate.take(why) })
+            awayObservers.append(center.addObserver(forName: name, object: nil, queue: nil) { _ in
+                if why == .sleep { executor.asleep.value = 1 }
+                executor.gate.take(why)
+            })
         }
+        awayObservers.append(workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: nil) { _ in executor.asleep.value = 0 })
         refresh()
         let timer = Timer(timeInterval: 2, repeats: true) { _ in MainActor.assumeIsolated { HandsService.shared.refresh() } }
         RunLoop.main.add(timer, forMode: .common)

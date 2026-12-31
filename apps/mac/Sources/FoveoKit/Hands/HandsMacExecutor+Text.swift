@@ -356,7 +356,7 @@ extension HandsMacExecutor {
             ? HandsObserved.DocumentSaveState.read(window: bound.window) : nil
         let canvasTypingSnapshot: (frame: CGRect, region: CGRect, masks: [CGRect], image: CGImage)? = {
             guard before == nil, !keyboardEdit, !isSecureInputActive,
-                  HandsGuard.stop(pid: bound.pid, window: bound.id, title: bound.title, browsers: browsers) == nil,
+                  HandsGuard.stop(pid: bound.pid, window: bound.id, title: bound.title, chromeHands: chromeHands) == nil,
                   let winFrame = windowFrame(bound),
                   let masks = secureFieldMasksNow(in: bound) else { return nil }
             let targetRect: CGRect = {

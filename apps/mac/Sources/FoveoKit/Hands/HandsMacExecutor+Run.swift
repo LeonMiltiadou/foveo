@@ -320,9 +320,11 @@ extension HandsMacExecutor {
         let tapOn = liveInput && takeover.start()
         if liveInput, !tapOn { Log.app.notice("hands.tap.unavailable") }
         // Handing over depends on seeing the person's touch, and on a screen they can see.
-        if gate.handsOver, let missing = !canWatch() ? "takeover_unavailable" : screenLocked() ? "screen_locked" : nil {
-            // What they do unseen could be anything, so the Mac is theirs until it can be seen again.
-            if missing == "takeover_unavailable" { gate.take(.unwatched) }
+        let nobody: (reason: String, why: HandsGate.Reason)? = !canWatch() ? ("takeover_unavailable", .unwatched)
+            : asleep.value == 1 ? ("screen_locked", .sleep) : screenLocked() ? ("screen_locked", .lock) : nil
+        if gate.handsOver, let (missing, why) = nobody {
+            // What they do unseen could be anything, so the Mac is theirs until they resume, from the very first plan.
+            gate.take(why)
             report(.planEnded(status: "denied", text: "", handback: false))
             return finish("denied", missing, context: Self.reasonText[missing])
         }
@@ -402,7 +404,7 @@ extension HandsMacExecutor {
                 }
             }
             catch let failure as Failure {
-                let status = ["foveo_ui", "system_security", "browser_window", "browser_unavailable", "password_manager"].contains(failure.code) ? "denied" : "error"
+                let status = ["foveo_ui", "system_security", "browser_window", "password_manager"].contains(failure.code) ? "denied" : "error"
                 return complete(finish(status, failure.code, context: Self.reasonText[failure.code]))
             }
         } else if liveInput, let firstStep = steps.first, Self.needsWindow(firstStep),
@@ -410,7 +412,7 @@ extension HandsMacExecutor {
                   let front = NSWorkspace.shared.frontmostApplication,
                   front.activationPolicy == .regular,
                   let bundle = front.bundleIdentifier,
-                  HandsGuard.stop(app: bundle, browsers: browsers) == nil {
+                  HandsGuard.stop(app: bundle) == nil {
             let frontBindable = (try? openCandidates([front.processIdentifier])) ?? []
             if frontBindable.isEmpty {
                 boundApp = (front.processIdentifier, front.localizedName ?? bundle, bundle)
@@ -562,7 +564,7 @@ extension HandsMacExecutor {
                 }
                 current.title = title ?? current.title
                 bound = current
-                if let hard = HandsGuard.stop(pid: current.pid, window: current.id, title: current.title, browsers: browsers) {
+                if let hard = HandsGuard.stop(pid: current.pid, window: current.id, title: current.title, chromeHands: chromeHands) {
                     stop = ("denied", hard.rawValue, nil, [])
                     break
                 }
@@ -675,7 +677,7 @@ extension HandsMacExecutor {
                         stop = ("stopped", "app_not_found", "No app called \"\(HandsAX.clean(query, 60))\" on this Mac.", [])
                         break
                     }
-                    if let hard = HandsGuard.stop(app: found.bundle, browsers: browsers) {
+                    if let hard = HandsGuard.stop(app: found.bundle) {
                         stop = ("denied", hard.rawValue, nil, [])
                         break
                     }
@@ -695,7 +697,7 @@ extension HandsMacExecutor {
                         stop = ("stopped", "app_not_found", "No app on this Mac opens web addresses.", [])
                         break
                     }
-                    if let hard = HandsGuard.stop(app: browser.bundle, browsers: browsers) {
+                    if let hard = HandsGuard.stop(app: browser.bundle) {
                         stop = ("denied", hard.rawValue, nil, [])
                         break
                     }
@@ -1879,7 +1881,7 @@ extension HandsMacExecutor {
             else { intro = Self.reasonText[stop.reason] ?? "Stopped: \(stop.reason)." }
             var parts = [stop.detail ?? "", intro]
             let sensitiveStop = valueCheck || changedAfterApproval
-                || ["secure_input", "secure_field", "system_security", "password_manager", "foveo_ui", "browser_window", "browser_unavailable", "app_declined", "denied_app"].contains(stop.reason)
+                || ["secure_input", "secure_field", "system_security", "password_manager", "foveo_ui", "browser_window", "app_declined", "denied_app"].contains(stop.reason)
             let explicitFull = plan.string("failure_context") == "full" && !sensitiveStop
             if !stop.candidates.isEmpty { parts.append(stop.candidates.joined(separator: "\n")) }
             else if intro.hasSuffix("Fresh refs:") || intro.hasSuffix("these refs:") || (explicitFull && stop.reason == "would_replace_selection") {

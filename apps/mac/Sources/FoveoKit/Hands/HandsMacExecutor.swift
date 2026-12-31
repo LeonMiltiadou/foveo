@@ -76,8 +76,12 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     func canWatch() -> Bool { watchOverride?() ?? (!liveInput || takeover.start()) }
     var watchOverride: (() -> Bool)?
     var screenLocked: () -> Bool = {
-        (CGSessionCopyCurrentDictionary() as? JSONObject)?["CGSSessionScreenIsLocked"] as? Bool ?? false
+        // Locked, or another person's turn at this Mac.
+        let session = CGSessionCopyCurrentDictionary() as? JSONObject
+        return session?["CGSSessionScreenIsLocked"] as? Bool == true || session?["kCGSSessionOnConsoleKey"] as? Bool == false
     }
+    /// 1 from going to sleep until waking: a first plan in between would find nobody there.
+    let asleep = HandsAtomic(0)
     var handingBack: Bool {
         get { handbackState != .none }
         set {
@@ -188,9 +192,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     /// Whether Foveo for Chrome is connected as a browser executor: only then are Chromium windows its alone.
     func setChromeHands(_ check: (@Sendable () -> Bool)?) { stateLock.withLock { chromeHandsCheck = check } }
-    var browsers: HandsGuard.Browsers {
-        driverOnly ? .refused : (stateLock.withLock { chromeHandsCheck })?() == true ? .chromeTaken : .allowed
-    }
+    var chromeHands: Bool { (stateLock.withLock { chromeHandsCheck })?() ?? false }
 
     /// The policy, for the deny and ask lists when a plan opens an app the hub never saw.
     func setPolicy(_ store: HandsPolicyStore?) {

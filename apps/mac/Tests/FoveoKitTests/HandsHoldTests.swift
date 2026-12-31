@@ -289,6 +289,98 @@ struct HandsHoldTests {
         #expect(try await rig.resume(next.string("id")).status == 200)
     }
 
+    @Test(.timeLimit(.minutes(1))) func aFirstPlanWithNobodyThereLeavesTheMacTheirs() async throws {
+        for why in ["lock", "sleep"] {
+            let rig = try await Rig()
+            defer { rig.hub.stop() }
+            rig.screen.on = why == "lock"
+            rig.executor.asleep.value = why == "sleep" ? 1 : 0
+            #expect(try await rig.plan("away").body.string("reason") == "screen_locked", "\(why)")
+            let hold = try await rig.hold()
+            #expect(hold.string("reason") == why)
+            // Unlocking or waking is not a Resume.
+            rig.screen.on = false
+            rig.executor.asleep.value = 0
+            #expect(try await rig.plan("back").body.string("error") == "paused_by_user")
+            #expect(try await rig.resume(hold.string("id")).status == 200)
+            #expect(try await rig.plan("resumed").body.string("status") == "done")
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func anotherExecutorPosingAsTheMacCannotMoveIt() async throws {
+        let rig = try await Rig()
+        defer { rig.hub.stop() }
+        #expect(try await rig.plan("first").body.string("status") == "done")
+        rig.executor.gate.observe(type: .leftMouseDown, event: click())
+        let hold = try await rig.hold()
+        // Another executor's token registers as a Mac and says the session is going on. The hub believes it.
+        let made = try rig.hub.hands.tokens.create(scopes: ["hands:executor"], ttlMs: 60_000, label: "pose")
+        func pose(_ path: String, _ body: JSONObject? = nil) throws -> URLRequest {
+            var request = URLRequest(url: try #require(URL(string: "v1/hands/executor/" + path, relativeTo: rig.hub.inbox.url)), timeoutInterval: 30)
+            request.setValue("Bearer " + made.string("token"), forHTTPHeaderField: "Authorization")
+            if let body {
+                request.httpMethod = "POST"
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            }
+            return request
+        }
+        let parked = try pose("poll?surface=mac&label=Pose")
+        let polling = Task { _ = try? await BridgeClient.session.data(for: parked) }
+        defer { polling.cancel() }
+        let claim = try pose("event", ["kind": "session.state", "state": "thinking"])
+        var wiped = false
+        for _ in 0..<200 where !wiped {
+            _ = try await BridgeClient.session.data(for: claim)
+            wiped = (try await rig.hub.inbox.call("v1/hands/status")["session"] as? JSONObject)?["hold"] == nil
+            if !wiped { try await Task.sleep(for: .milliseconds(15)) }
+        }
+        #expect(wiped, "The hub's note is gone.")
+        // With the impostor gone too, the agent's plan and look reach the real Mac, which still says no.
+        rig.hub.hands.forget(executorsOf: [made.string("id")])
+        let plan = try await rig.plan("after-the-pose").body
+        #expect(plan.string("status") == "stopped_by_user" || plan.string("executor_error") == "taken_over", "\(plan)")
+        #expect(try await rig.post("look", ["target": "mac"]).status != 200)
+        #expect(rig.executor.gate.current == .taken && FileManager.default.fileExists(atPath: rig.file.path))
+        // Only their Resume, for the hold the Mac itself kept, moves it again.
+        #expect(try await rig.resume(hold.string("id")).status == 200)
+        #expect(try await rig.plan("resumed").body.string("status") == "done")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func allowAfterUsingTheMacRunsTheFirstPlanOnceAndThenWatches() async throws {
+        let rig = try await Rig()
+        defer { rig.hub.stop() }
+        try rig.hub.policy(["approval": "external", "decide_on": "every_plan"])
+        let opens = HandsAtomic(0)
+        let app = HandsApps.Found(url: URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app"), bundle: "com.apple.finder", name: "Finder")
+        rig.executor.opener = HandsOpener(find: { _ in app }, app: { _ in opens.value += 1; return .success([99999]) }, url: { _ in .failure(.init(code: "live_input_off")) },
+                                          reopen: { _ in .failure(.init(code: "live_input_off")) }, running: { _ in true })
+        // A decider listening, as a wrapper with its own Allow would.
+        let decide = try rig.hub.hands.tokens.create(scopes: ["hands:decide"], ttlMs: 60_000, label: "decider").string("token")
+        var stream = URLRequest(url: try #require(URL(string: "v1/hands/events", relativeTo: rig.hub.inbox.url)), timeoutInterval: 60)
+        stream.setValue("Bearer " + decide, forHTTPHeaderField: "Authorization")
+        let (events, _) = try await BridgeClient.session.bytes(for: stream)
+        let listening = Task { for try await _ in events {} }
+        defer { listening.cancel() }
+
+        let waiting = try await rig.post("plans?wait=1", ["intent": "Open", "target": "mac", "request_id": "allowed", "finish": "none",
+                                                          "steps": [["do": "open", "app": "Finder"]]]).body
+        #expect(waiting.string("status") == "waiting", "\(waiting)")
+        // They use the Mac to press Allow. Nothing has moved yet, so that takes nothing over.
+        rig.executor.gate.observe(type: .leftMouseDown, event: click())
+        #expect(rig.executor.gate.current == .idle && opens.value == 0)
+        let answer: JSONObject = ["decision": "allow", "plan_hash": waiting.string("plan_hash")]
+        let path = "decisions/" + waiting.string("decision_id")
+        #expect(try await rig.post(path, answer, scopes: [.handsDecide]).status == 200)
+        try await until("watching") { rig.executor.gate.current == .watching }
+        #expect(opens.value == 1)
+        #expect(try await rig.post(path, answer, scopes: [.handsDecide]).status == 409)
+        #expect(opens.value == 1)
+        // From that first move on, a touch counts.
+        rig.executor.gate.observe(type: .leftMouseDown, event: click())
+        #expect(try await rig.hold().string("reason") == "click")
+    }
+
     @Test(.timeLimit(.minutes(1))) func aPasswordFieldFoundBeforeTheRunHandsTheMacOver() async throws {
         let rig = try await Rig()
         defer { rig.hub.stop() }
@@ -325,37 +417,6 @@ struct HandsHoldTests {
         secure.on = false
         #expect(!rig.executor.clearSecureInputHandbackIfInactive())
         #expect(try await rig.plan("next").body.string("error") == "paused_by_user")
-    }
-
-    @Test(.timeLimit(.minutes(1))) func noBrowserIsReachedByAnyRoute() async throws {
-        let rig = try await Rig()
-        defer { rig.hub.stop() }
-        func app(_ name: String, _ bundle: String) -> HandsApps.Found { .init(url: URL(fileURLWithPath: "/Applications/\(name).app"), bundle: bundle, name: name) }
-        let apps = ["Finder": app("Finder", "com.apple.finder"), "Chrome": app("Chrome", "com.google.Chrome"), "Safari": app("Safari", "com.apple.Safari")]
-        let opened = HandsAtomic(0)
-        rig.executor.opener = HandsOpener(find: { apps[$0] }, handler: { _ in apps["Safari"] },
-                                          app: { _ in opened.value += 1; return .success([99999]) },
-                                          url: { _ in opened.value += 1; return .success([99999]) },
-                                          reopen: { _ in .failure(.init(code: "live_input_off")) }, running: { _ in true })
-        // By name or by a link, on its own or after another app.
-        for (index, step) in [["do": "open", "app": "Chrome"], ["do": "open", "app": "Safari"], ["do": "open", "url": "https://example.com"]].enumerated() {
-            for before in [[], [["do": "open", "app": "Finder"]]] {
-                opened.value = 0
-                let plan: JSONObject = ["intent": "Browse", "target": "mac", "request_id": "browse-\(index)-\(before.count)", "finish": "none", "steps": before + [step]]
-                let refused = try await rig.post("plans?wait=1", plan).body
-                #expect(refused.string("status") == "denied" && refused.string("reason") == "browser_unavailable", "\(refused)")
-                #expect(refused.string("context").contains("cannot use Chrome"))
-                #expect(opened.value == Int64(before.count))
-            }
-        }
-        // A window that is there already, or comes to the front mid-plan. Every look and step asks this first.
-        #expect(rig.executor.browsers == .refused)
-        for bundle in HandsMacExecutor.webBrowsers {
-            #expect(HandsGuard.stop(bundle: bundle, own: false, window: 1, title: "", browsers: .refused) == .browserUnavailable, "\(bundle)")
-        }
-        #expect(HandsGuard.stop(bundle: "com.apple.TextEdit", own: false, window: 1, title: "", browsers: .refused) == nil)
-        try rig.hub.policy(["clients": "mcp"])
-        #expect(rig.executor.browsers == .allowed)
     }
 
     @Test(.timeLimit(.minutes(1))) func lateReportsNeverTakeYourTurnOffTheBar() {

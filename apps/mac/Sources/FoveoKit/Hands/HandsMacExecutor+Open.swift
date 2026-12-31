@@ -250,7 +250,7 @@ extension HandsMacExecutor {
         var classified = [(info: HandsWindows.Info, kind: OpenCandidateKind)]()
         for info in visible {
             guard gate.isRunning, !gate.recentInput else { break }
-            guard HandsGuard.stop(pid: info.pid, window: info.id, title: info.title, browsers: browsers) == nil else { continue }
+            guard HandsGuard.stop(pid: info.pid, window: info.id, title: info.title, chromeHands: chromeHands) == nil else { continue }
             let browser = Self.webBrowsers.contains(HandsWindows.bundleID(info.pid))
             if browser { wake(info.pid) }
             let kind: OpenCandidateKind = Self.onOwner(info.pid) {

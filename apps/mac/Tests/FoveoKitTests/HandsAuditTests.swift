@@ -25,7 +25,7 @@ struct HandsAuditTests {
                        "com.bitwarden.desktop", "com.lastpass.LastPass", "com.dashlane.dashlanephonefinal", "org.keepassxc.keepassxc",
                        "in.sinew.Enpass-Desktop"] {
             #expect(HandsGuard.stop(app: bundle) == .passwordManager, "\(bundle)")
-            #expect(HandsGuard.stop(bundle: bundle, own: false, window: 1, title: "Vault", browsers: .allowed) == .passwordManager, "\(bundle)")
+            #expect(HandsGuard.stop(bundle: bundle, own: false, window: 1, title: "Vault", chromeHands: false) == .passwordManager, "\(bundle)")
             #expect(!HandsGuard.askFirst(bundle: bundle), "\(bundle) is a hard stop, never only ask-first")
         }
         for bundle in ["com.apple.MobileSMS", "net.whatsapp.WhatsApp", "desktop.WhatsApp", "com.apple.mail", "com.tinyspeck.slackmacgap",
@@ -41,8 +41,8 @@ struct HandsAuditTests {
             #expect(HandsGuard.askFirst(bundle: bundle), "\(bundle)")
             #expect(HandsGuard.stop(app: bundle) == nil, "\(bundle)")
         }
-        #expect(HandsGuard.stop(bundle: "com.apple.Settings", own: false, window: 1, title: "Passwords", browsers: .allowed) == .systemSecurity)
-        #expect(HandsGuard.stop(bundle: "com.apple.Settings", own: false, window: 1, title: "Wi-Fi", browsers: .allowed) == nil)
+        #expect(HandsGuard.stop(bundle: "com.apple.Settings", own: false, window: 1, title: "Passwords", chromeHands: false) == .systemSecurity)
+        #expect(HandsGuard.stop(bundle: "com.apple.Settings", own: false, window: 1, title: "Wi-Fi", chromeHands: false) == nil)
         #expect(!HandsGuard.askFirst(bundle: "com.apple.calculator"))
         #expect(HandsGuard.text[.passwordManager]?.contains("password manager") == true)
     }

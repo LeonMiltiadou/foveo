@@ -376,7 +376,6 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         emit("executor.disconnected", ["executor": ex.id, "surface": ex.surface, "label": ex.label])
     }
 
-    private static var browserUnavailable: HandsError { HandsError(403, "browser_unavailable", HandsGuard.browserUnavailableText) }
     private var driverOnly: Bool { policy.policy.string("clients") == "driver-only" }
 
     /// Mac windows (and "mac", this Mac with no window yet) go to the Mac executor, tabs to the browser one.
@@ -399,7 +398,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         let surface = surface(for: target, wanted: wanted)
         // Every surface must stop for the person, and Chrome cannot see them use the Mac.
         if surface == "browser", driverOnly {
-            throw Self.browserUnavailable
+            throw HandsError(403, "browser_unavailable", "Hands cannot use Chrome tabs in this setup yet. Do not try again: use another tool for web pages.")
         }
         var best: Executor?
         for ex in executors.values where ex.connected && ex.surface == surface {
@@ -565,8 +564,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         pending[id] = nil
         guard input["ok"] as? Bool == true else {
             let error = input["error"] as? String ?? "executor_error"
-            item.done(.failure(error == Self.browserUnavailable.code ? Self.browserUnavailable
-                : HandsError(502, "executor_error", error, extra: ["executor_error": error])))
+            item.done(.failure(HandsError(502, "executor_error", error, extra: ["executor_error": error])))
             return
         }
         let kind = item.command.string("kind")

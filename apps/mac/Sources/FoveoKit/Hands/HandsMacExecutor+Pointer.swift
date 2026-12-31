@@ -762,7 +762,7 @@ extension HandsMacExecutor {
                     masks)
         }
         let allowPixelDiff = !isSecureInputActive
-            && HandsGuard.stop(pid: bound.pid, window: bound.id, title: bound.title, browsers: browsers) == nil
+            && HandsGuard.stop(pid: bound.pid, window: bound.id, title: bound.title, chromeHands: chromeHands) == nil
             && passwordMasks != nil
         let strokeRegion = box.insetBy(dx: -24, dy: -24).intersection(frame)
         let regionBefore: CGImage? = (verb == "stroke" && allowPixelDiff)

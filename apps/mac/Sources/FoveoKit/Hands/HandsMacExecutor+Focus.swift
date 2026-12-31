@@ -207,7 +207,7 @@ extension HandsMacExecutor {
                   canFocus(pid, id) else { return nil }
             let subrole = HandsAX.string(element, kAXSubroleAttribute) ?? ""
             guard subrole == "AXStandardWindow" || subrole.isEmpty,
-                  HandsGuard.stop(pid: pid, window: id, title: HandsAX.string(element, kAXTitleAttribute) ?? "", browsers: .allowed) == nil
+                  HandsGuard.stop(pid: pid, window: id, title: HandsAX.string(element, kAXTitleAttribute) ?? "", chromeHands: false) == nil
             else { return nil }
             return ReturnWindow(Bound(id: id, pid: pid, window: element, app: app.localizedName ?? "previous window",
                                       bundle: app.bundleIdentifier ?? "", title: ""))
@@ -329,7 +329,7 @@ extension HandsMacExecutor {
                         HandsAX.attribute(target.element, kAXMinimizedAttribute) as? Bool != true,
                         HandsWindows.sheetElements(of: target.element).isEmpty,
                         HandsGuard.stop(pid: target.pid, window: target.id,
-                                        title: HandsAX.string(target.element, kAXTitleAttribute) ?? "", browsers: .allowed) == nil
+                                        title: HandsAX.string(target.element, kAXTitleAttribute) ?? "", chromeHands: false) == nil
                   else { return false }
                   if let current = HandsWindows.element(for: target.id, pid: target.pid) {
                       return CFEqual(current, target.element)
