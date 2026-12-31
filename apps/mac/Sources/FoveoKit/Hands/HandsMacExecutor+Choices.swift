@@ -116,7 +116,7 @@ extension HandsMacExecutor {
         for attempt in 0..<5 {
             if attempt > 0 {
                 let original = previous.map { CFEqual($0.element, node.element) } == true
-                settle.wait(quiet: original ? 0.2 : 0.08, cap: 0.25)
+                settle.wait(quiet: original ? 0.25 : 0.08, cap: original ? 0.45 : 0.25)
             }
             guard uninterrupted(), HandsAX.isInside(page, bound.window) else { break }
             let after = matching(page)

@@ -637,6 +637,14 @@ struct HandsFileTests {
             #expect(step.string("reason") == "target_changed")
             let diagnosis = result.string("context").lowercased().contains("more than one")
             #expect(diagnosis)
+            try await wait("ambiguous checkboxes in AX tree") {
+                var count = 0
+                let partial = HandsAX.walk(window, budget: 0.4, includeOffscreen: true) { node, _, _ in
+                    if node.role == "checkbox", node.name.lowercased() == "pending only" { count += 1 }
+                    return count < 2
+                }
+                return !partial && count >= 2
+            }
             let stopped = try await run(window, [["do": "toggle", "target": ["role": "checkbox", "name": "Pending only"], "on": false]])
             #expect(stopped.string("reason") == "ambiguous_target")
         } else {

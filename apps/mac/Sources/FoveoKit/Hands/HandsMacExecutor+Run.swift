@@ -974,7 +974,8 @@ extension HandsMacExecutor {
                     changed = pointerRead(step, bound: bound, bringForward: false, captured: stateLock.withLock { stepImageMap }).signature
                         != pointerAt?.signature
                 } else if let target = step["target"] as? JSONObject {
-                    switch resolve(target, in: bound, includeOffscreen: searchesOffscreen(step, in: bound)) {
+                    let includeOffscreen = searchesOffscreen(step, in: bound) || allowed[n]?.page?.permitsRedraw == true
+                    switch resolve(target, in: bound, includeOffscreen: includeOffscreen) {
                     case .node(let found, _):
                         changed = found.fingerprint != node?.fingerprint ||
                             (allowed[n]?.page?.permitsRedraw != true && node.map { !CFEqual($0.element, found.element) } == true)
@@ -1102,6 +1103,7 @@ extension HandsMacExecutor {
             if let bound, let settle {
                 Self.onOwner(bound.pid) {
                     settle.begin(target: node?.element, window: bound.window,
+                                 page: node.flatMap { Self.webArea(of: $0.element) },
                                  long: verb == "press" && node?.role == "button", expires: expires, active: { [gate] in gate.isRunning })
                 }
             }

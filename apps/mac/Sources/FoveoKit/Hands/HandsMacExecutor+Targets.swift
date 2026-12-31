@@ -124,7 +124,7 @@ extension HandsMacExecutor {
         var seen = Set<HandsRefs.AXElementKey>()
         if target["role"] != nil {
             for root in roots {
-                let incomplete = HandsAX.walk(root, budget: 0.4, includeOffscreen: includeOffscreen, searchRows: includeOffscreen) { node, _, parents in
+                let incomplete = HandsAX.walk(root, budget: 1.0, includeOffscreen: includeOffscreen, searchRows: includeOffscreen) { node, _, parents in
                     let key = HandsRefs.AXElementKey(element: node.element)
                     guard seen.insert(key).inserted else { return false }
                     if node.role == "radio" { questions[key] = parents }
@@ -140,7 +140,7 @@ extension HandsMacExecutor {
         } else {
             var matches = [(HandsNode, [HandsNode])]()
             for root in roots {
-                let incomplete = HandsAX.walk(root, budget: 0.4, includeOffscreen: includeOffscreen, searchRows: includeOffscreen) { node, _, parents in
+                let incomplete = HandsAX.walk(root, budget: 1.0, includeOffscreen: includeOffscreen, searchRows: includeOffscreen) { node, _, parents in
                     guard seen.insert(HandsRefs.AXElementKey(element: node.element)).inserted else { return false }
                     if grade(node) != nil, !node.repeatsListLabel(in: parents) { matches.append((node, parents)) }
                     return true

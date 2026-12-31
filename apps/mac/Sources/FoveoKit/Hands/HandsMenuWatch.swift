@@ -171,7 +171,7 @@ final class HandsMenuWatch: @unchecked Sendable {
         // A selected suggestion or a real command menu may consume Return.
         // Leave the notification in place on an incomplete or uncertain read.
         var captures = false, replaced = false
-        let partial = HandsAX.walk(element, budget: 0.12, maxNodes: 96, strict: true, includeOffscreen: true) { item, depth, _ in
+        let partial = HandsAX.walk(element, budget: 0.25, maxNodes: 200, strict: true, includeOffscreen: true) { item, depth, _ in
             if depth == 0 { replaced = item.children.count != 1 || !CFEqual(item.children[0], list) }
             if item.focusOrSelectionFailed || item.focused || item.selected || !item.selectedChildren.isEmpty ||
                 ["AXMenu", "AXMenuItem", "AXWebArea"].contains(item.axRole) {

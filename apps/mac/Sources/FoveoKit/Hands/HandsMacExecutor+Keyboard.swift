@@ -65,14 +65,16 @@ extension HandsMacExecutor {
             // consult the direct menu list too, even before the notification.
             if !escape, let menu = keyboardMenu(bound, observedOnly: ready && observationEnd == nil) {
                 // Safari can publish a toolbar scroll area before its list.
-                // Wait only inside this edit, with no input, until the same
-                // surface is positively passive or has been destroyed.
-                guard observationEnd == nil, partial, ready, let toolbar, let surface = menu.updatingAddress else { return stopped(menu) }
-                let end = ProcessInfo.processInfo.systemUptime + 0.15
+                // Wait only inside this edit (or before dispatch), with no input,
+                // until the same surface is positively passive or has been destroyed.
+                guard observationEnd == nil, ready, (!partial || toolbar != nil), let surface = menu.updatingAddress else { return stopped(menu) }
+                let waitStamp = toolbar?.stamp ?? gate.inputStamp
+                let waitPauses = toolbar?.pauses ?? gate.observe().pauses
+                let end = ProcessInfo.processInfo.systemUptime + (partial ? 0.15 : 0.25)
                 observationEnd = end
                 repeat {
-                    guard gate.isRunning, !gate.recentInput, gate.inputStamp == toolbar.stamp,
-                          gate.observe().pauses == toolbar.pauses, !HandsGuard.secureInputOn,
+                    guard gate.isRunning, !gate.recentInput, gate.inputStamp == waitStamp,
+                          gate.observe().pauses == waitPauses, !HandsGuard.secureInputOn,
                           keyboardFocus(bound).map({ CFEqual($0, element) }) == true,
                           ProcessInfo.processInfo.systemUptime < end else { return stopped(menu) }
                     Thread.sleep(forTimeInterval: 0.025)
