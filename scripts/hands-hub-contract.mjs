@@ -420,6 +420,12 @@ try {
   assert.deepEqual(preview.body.steps.map((s) => [s.i, s.do, s.resolved, s.tier]), [[1, 'fill', 'now', 'write'], [2, 'press', 'late', 'write']]);
   // A ref says nothing by itself, so the preview names the control the executor found for it.
   assert.deepEqual(preview.body.steps.map((s) => [s.role, s.name]), [['textbox', 'Message'], [undefined, undefined]]);
+  // Only the reply says it: a name can hold what the person typed, so no event or log line does. Nor does a plan the policy blocks.
+  assert(!fs.readFileSync(path.join(dir, 'hands', 'log.jsonl'), 'utf8').includes('"Message"'), 'a control\'s name leaked into the log');
+  writePolicy({ enabled: true, deny_origins: [ORIGIN] });
+  const denied = (await api('POST', '/v1/hands/plans', tokens.run, body)).body;
+  assert.deepEqual([denied.verdict, denied.steps[0].role, denied.steps[0].name], ['blocked', undefined, undefined]);
+  writePolicy({ enabled: true });
   assert.deepEqual(preview.body.missing_steps, []);
   assert.equal(loopback.runs, before);
   check('preview_hash', { plan_hash: expected });
