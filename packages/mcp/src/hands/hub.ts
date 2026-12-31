@@ -1143,8 +1143,11 @@ export class HandsHub {
     if (!ex) throw new HandsError(503, 'no_executor', 'Foveo for Mac is not connected.');
     const session = await this.send(ex, { id: newId('c'), kind: 'session', op: `press_${button}` }, COMMAND_TIMEOUT_MS) as SessionResult;
     if (!session.pressed) throw new HandsError(409, 'not_pressed', 'Nothing on the Mac took that press. If a plan is running there, update Foveo on that Mac.');
-    // Before the answer, as the Mac's own word on it may come after.
-    if (button === 'end') this.humanEnded();
+    // Before the answer, as the Mac's own word on it may come after. The switch first: turned on since it was last read, it would lift this hold.
+    if (button === 'end') {
+      this.followSwitch();
+      this.humanEnded();
+    }
     return { ok: true, session };
   }
 

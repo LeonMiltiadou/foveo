@@ -1019,11 +1019,14 @@ try {
   // New work is held before the answer: the Mac's own word on an End may come later, and here never does.
   assert.deepEqual((await press(decide, 'end')).body, { ok: true, session: { state: 'ended', pressed: true } });
   assert.deepEqual([mac.sessions.at(-1).op, await onHold()], ['press_end', true]);
-  // Off and on again is the person's own yes to new work.
-  writePolicy({ enabled: false });
-  await onHold();
-  writePolicy({ enabled: true });
-  assert.equal(await onHold(), undefined);
+  // Off and on again is the person's own yes to new work, but never to work after the End that follows.
+  for (const endsAgain of [true, false]) {
+    writePolicy({ enabled: false });
+    await onHold();
+    writePolicy({ enabled: true });
+    if (endsAgain) assert.equal((await press(decide, 'end')).status, 200);
+    assert.equal(await onHold(), endsAgain || undefined);
+  }
   assert.equal((await resume(decide, 'h_second')).body.error, 'not_held');
   // Only a pass made for the Mac connects as the Mac, whatever the mode. A pass made for Chrome never does.
   const poses = [await mint(['hands:executor']), await mint(['hands:executor'], 'browser'), admin];

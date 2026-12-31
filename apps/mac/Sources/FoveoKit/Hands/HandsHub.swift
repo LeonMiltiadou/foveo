@@ -1007,8 +1007,11 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                 guard now["pressed"] as? Bool == true else {
                     return .failure(HandsError(409, "not_pressed", "Nothing on the Mac took that press. If a plan is running there, update Foveo on that Mac."))
                 }
-                // Before the answer, as the Mac's own word on it may come after.
-                if button == "end" { self?.humanEnded() }
+                // Before the answer, as the Mac's own word on it may come after. The switch first: turned on since it was last read, it would lift this hold.
+                if button == "end" {
+                    self?.followSwitch()
+                    self?.humanEnded()
+                }
                 return .success(["ok": true, "session": now])
             })
         }
