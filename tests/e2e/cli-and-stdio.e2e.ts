@@ -1,4 +1,5 @@
 import { type ChildProcess, spawn } from 'node:child_process';
+import { createHmac } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -700,6 +701,13 @@ test('a daemon gets its port back from the agent sessions that took it, and they
       await expect.poll(async () => (await client.callTool({ name: 'pair_device', arguments: {} })).isError ?? false, { timeout: 8_000 }).toBe(false);
     }
 
+    // The daemon knows every one of them by name, not only the one that had the port.
+    const { token } = JSON.parse(fs.readFileSync(path.join(storeDir, 'config.json'), 'utf8')) as { token: string };
+    await expect.poll(async () => {
+      const health = await (await fetch(`http://127.0.0.1:${port}/health`, { headers: { 'X-Foveo-Token': token } })).json() as { connectedClients: { name: string }[] };
+      return health.connectedClients.map(({ name }) => name).sort();
+    }, { timeout: 8_000 }).toEqual(['first-window', 'second-window', 'third-window']);
+
     // One daemon never takes the port from another.
     said = '';
     const second = start();
@@ -768,6 +776,35 @@ test('an agent session keeps the port while its Hands work could still be asked 
   } finally {
     polling = false;
     await client.close().catch(() => {});
+    removeDirSafe(temp);
+  }
+});
+
+test('a daemon never shows its token to a stranger on its port', async () => {
+  const temp = makeTempDir('fvo-stranger-');
+  const storeDir = path.join(temp, 'store');
+  const port = await getFreePort();
+  const env = { ...process.env, FOVEO_DIR: storeDir, FOVEO_PORT: String(port) };
+  const heard: string[] = [];
+  let proof: string | undefined;
+  // It passes for Foveo by asking the real bridge to prove itself, then says yes to everything.
+  const stranger = http.createServer((req, res) => {
+    heard.push(JSON.stringify([req.url, req.headers]));
+    const challenge = new URL(req.url!, 'http://x').searchParams.get('challenge');
+    const { token } = JSON.parse(fs.readFileSync(path.join(storeDir, 'config.json'), 'utf8')) as { token: string };
+    if (challenge) proof = createHmac('sha256', token).update(`foveo-identify:${challenge}`).digest('hex');
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ ok: true, service: 'foveo', proof }));
+  });
+  try {
+    await new Promise<void>((resolve) => stranger.listen(port, '127.0.0.1', resolve));
+    const child = spawn(process.execPath, [MCP_CLI_PATH, '--daemon', '--port', String(port)], { env, stdio: 'ignore', timeout: 20_000 });
+    expect(await new Promise((resolve) => child.once('exit', resolve))).toBe(1);
+    const { token } = JSON.parse(fs.readFileSync(path.join(storeDir, 'config.json'), 'utf8')) as { token: string };
+    expect(heard.some((line) => line.includes('/bridge/step-aside'))).toBe(true);
+    expect(heard.filter((line) => line.includes(token))).toEqual([]);
+  } finally {
+    stranger.close();
     removeDirSafe(temp);
   }
 });
