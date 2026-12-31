@@ -22,7 +22,7 @@ test('the Node hub keeps the shared Hands contract', async () => {
     const checks = run.stdout.trim().split('\n').map((line) => JSON.parse(line));
     expect(checks.map((c) => c.check ?? 'ok')).toEqual([
       'off_by_default', 'tools_follow_policy', 'tokens', 'gates', 'no_executor', 'look', 'legacy_refusal', 'preview_hash',
-      'run_and_events', 'last_event_id', 'busy_and_stop', 'external_fails_closed', 'full_desktop', 'return_asks_by_focus', 'session', 'extension_enrolls', 'hands_link', 'turned_off', 'ok',
+      'run_and_events', 'last_event_id', 'busy_and_stop', 'external_fails_closed', 'full_desktop', 'return_asks_by_focus', 'callers', 'session', 'extension_enrolls', 'hands_link', 'turned_off', 'ok',
     ]);
   } finally {
     await daemon.stop();

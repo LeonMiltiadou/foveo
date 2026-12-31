@@ -136,6 +136,7 @@ class Loopback {
     } else if (cmd.kind === 'run') {
       this.runs += 1;
       this.lastRun = cmd.plan;
+      this.runFor = cmd.agent;
       const results = cmd.plan.steps.map((_, index) => ({ i: index + 1, status: 'not_run' }));
       if (this.inspectHandoff) {
         // Observe the actual run command without executing either action.
@@ -266,8 +267,8 @@ try {
   check('tools_follow_policy');
 
   // 3. Scoped tokens, minted by the admin.
-  const mint = async (scopes) => {
-    const made = await api('POST', '/v1/hands/tokens', admin, { scopes, ttl_ms: 3_600_000, label: 'contract' });
+  const mint = async (scopes, surface) => {
+    const made = await api('POST', '/v1/hands/tokens', admin, { scopes, ttl_ms: 3_600_000, label: 'contract', ...(surface ? { surface } : {}) });
     assert.equal(made.status, 201, JSON.stringify(made.body));
     assert.match(made.body.token, /^fvh_[a-f0-9]{64}$/);
     return made.body.token;
@@ -305,7 +306,7 @@ try {
   assert.match(noMacYet.body.message, /mac executor/);
   const bySurface = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'open', app: 'Freeform' }], { target: undefined, surface: 'mac' }));
   assert.equal(bySurface.status, 503);
-  mac = new Loopback(await mint(['hands:executor']), 'mac');
+  mac = new Loopback(await mint(['hands:executor'], 'mac'), 'mac');
   mac.start();
   await until(async () => (await api('GET', '/v1/hands/status', tokens.read)).body.surfaces?.mac?.executors === 1, 'mac executor');
   const implicit = { intent: 'Read orders', finish: 'look', finish_find: 'orders',
@@ -977,28 +978,91 @@ try {
   assert.deepEqual([handedBack.status, handedBack.body], [200, { ok: true, session: { state: 'thinking' } }]);
   assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.session.hold, undefined);
   assert.equal((await resume(decide, 'h_second')).body.error, 'not_held');
+  // Another executor connects as the Mac while that is still allowed. With driver-only it no longer counts as one.
+  const impostor = await mint(['hands:executor']);
+  const posing = new AbortController();
+  const macs = async () => (await api('GET', '/v1/hands/status', tokens.read)).body.surfaces.mac.executors;
+  void fetch(`${base}/v1/hands/executor/poll?surface=mac&label=Pose`, { headers: { Authorization: `Bearer ${impostor}` }, signal: posing.signal }).catch(() => {});
+  await until(async () => await macs() === 2, 'the impostor connects');
   // With driver-only the browser is refused, since it cannot stop for the person. No target means the Mac.
   writePolicy({ enabled: true, clients: 'driver-only' });
+  assert.equal(await macs(), 1);
+  assert.equal((await api('POST', '/v1/hands/executor/event', impostor, { kind: 'session.state', state: 'thinking' })).body.error, 'not_the_mac');
+  const ours = `caller=chat:1&caller_name=${encodeURIComponent('Tidy the list ✓')}`;
+  const others = 'caller=chat:2&caller_name=Another';
   for (const [path, body] of [['look', { target: 'tab:7' }], ['plans', notePlan('driver-tab', { target: 'tab:7' })],
     ['plans', { ...notePlan('driver-tab-preview', { target: 'tab:7' }), mode: 'preview' }]]) {
-    const refused = await api('POST', `/v1/hands/${path}`, tokens.run, body);
+    const refused = await api('POST', `/v1/hands/${path}?${ours}`, tokens.run, body);
     assert.deepEqual([refused.status, refused.body.error], [403, 'browser_unavailable'], JSON.stringify(refused.body));
     assert.match(refused.body.message, /cannot use Chrome tabs .* yet/);
   }
-  assert.equal((await api('POST', '/v1/hands/look', tokens.run, {})).body.binding.surface, 'mac');
+  assert.equal((await api('POST', `/v1/hands/look?${ours}`, tokens.run, {})).body.binding.surface, 'mac');
   assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.surfaces.browser.available, false);
+  // Each call says whose it is.
+  const wait = (id, extra) => ({ intent: 'Wait', request_id: id, target: 'mac', steps: [{ do: 'wait', ms: 1 }], ...extra });
+  const calls = (id) => [['look', { target: 'mac' }], ['plans', wait(id)], ['plans', wait(id, { mode: 'preview' })], ['session/end', {}]];
+  for (const [path, body] of calls('unnamed')) {
+    assert.deepEqual(await api('POST', `/v1/hands/${path}`, tokens.run, body).then((r) => [r.status, r.body.error]), [400, 'caller_required'], path);
+  }
+  assert.equal((await api('POST', '/v1/hands/look?caller=a%20b', tokens.run, {})).body.error, 'invalid_caller');
+  // Only a pass made for the Mac speaks for it. A pass made for Chrome never does, whatever the mode.
+  const poll = (token, surface) => api('GET', `/v1/hands/executor/poll?surface=${surface}&label=Pose`, token);
+  for (const token of [await mint(['hands:executor']), await mint(['hands:executor'], 'browser'), admin]) {
+    assert.deepEqual(await poll(token, 'mac').then((r) => [r.status, r.body.error]), [403, 'wrong_surface']);
+  }
+  posing.abort();
+  // From its first move until the session ends the Mac is one caller's. Others are told whose, and never named in its place.
+  mac.hold = new Promise((r) => { mac.release = r; });
+  const began = Date.now();
+  const mine = await api('POST', `/v1/hands/plans?wait=1&${ours}`, tokens.run, wait('mine'));
+  assert.equal(mine.status, 202, JSON.stringify(mine.body));
+  assert.ok(Date.now() - began < 4_500, 'a waiting call answers in time for the caller to be heard again');
+  assert.equal(mac.runFor, 'Tidy the list ✓');
+  await mac.post('event', { kind: 'session.state', state: 'thinking', started_at: started });
+  const refusedToOthers = async () => {
+    for (const [path, body] of calls('theirs')) {
+      const other = await api('POST', `/v1/hands/${path}?${others}`, tokens.run, body);
+      assert.deepEqual([other.status, other.body.error, other.body.held_by], [409, 'busy', { id: 'chat:1', name: 'Tidy the list ✓' }], path);
+    }
+  };
+  await refusedToOthers();
+  assert.deepEqual((await api('GET', '/v1/hands/status', tokens.read)).body.session.caller, { id: 'chat:1', name: 'Tidy the list ✓' });
+  // It runs on while its caller keeps reading it, and stops 5 seconds after the last time. Another reader does not count.
+  const read = (query) => api('GET', `/v1/hands/plans/${mine.body.plan_id}?${query}`, tokens.run).then((r) => r.body);
+  while (Date.now() - began < 6_000) {
+    assert.equal((await read(ours)).status, 'running');
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  const lastHeard = Date.now();
+  await read(ours);
+  const gone = await until(async () => { const b = await read(others); return ['running', 'stopping'].includes(b.status) ? null : b; }, 'the plan of a quiet caller stops');
+  assert.deepEqual([gone.status, gone.reason], ['stopped', 'caller_gone']);
+  assert.ok(Date.now() - lastHeard > 4_500, 'not before its time');
+  mac.hold = null;
+  // The Mac stays its own until the session ends, by its own word or on the Mac.
+  await refusedToOthers();
+  assert.equal((await api('POST', `/v1/hands/session/end?${ours}`, tokens.run, {})).status, 200);
+  assert.equal((await api('POST', `/v1/hands/plans?wait=1&${others}`, tokens.run, wait('theirs'))).body.status, 'done');
+  assert.equal(mac.runFor, 'Another');
+  assert.equal((await api('POST', `/v1/hands/look?${ours}`, tokens.run, {})).body.held_by.id, 'chat:2');
+  await mac.post('event', { kind: 'session.state', state: 'ended', by: 'idle' });
+  assert.equal((await api('POST', `/v1/hands/look?${ours}`, tokens.run, {})).status, 200);
+  assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.session.caller, undefined);
+  check('callers');
   writePolicy({ enabled: true });
+  // Outside driver-only nobody has to say.
+  assert.equal((await api('POST', '/v1/hands/look', tokens.run, { target: 'mac' })).status, 200);
   // A run that meets a password field leaves them the Mac, with driver-only. A preview never does.
   const handOvers = () => mac.sessions.filter((c) => c.op === 'hand_over').length;
   const passwordPlan = (id) => ({ mode: 'run', request_id: id, intent: 'Sign in', target: 'mac', steps: [{ do: 'press', target: { role: 'button', name: 'Password' } }] });
   assert.equal((await api('POST', '/v1/hands/plans?wait=1', tokens.run, passwordPlan('password-mcp'))).body.reason, 'secure_field');
   writePolicy({ enabled: true, clients: 'driver-only' });
-  assert.equal((await api('POST', '/v1/hands/plans', tokens.run, { ...passwordPlan('p'), mode: 'preview', request_id: undefined })).status, 200);
+  assert.equal((await api('POST', `/v1/hands/plans?${ours}`, tokens.run, { ...passwordPlan('p'), mode: 'preview', request_id: undefined })).status, 200);
   assert.equal(handOvers(), 0);
-  assert.equal((await api('POST', '/v1/hands/plans?wait=1', tokens.run, passwordPlan('password-driver'))).body.reason, 'secure_field');
+  assert.equal((await api('POST', `/v1/hands/plans?wait=1&${ours}`, tokens.run, passwordPlan('password-driver'))).body.reason, 'secure_field');
   await until(() => handOvers() === 1, 'the Mac is handed over');
   writePolicy({ enabled: true });
-  // hands_end_session (MCP) and its route: the bar ends the session, tidying as asked, and names the agent.
+  // hands_end_session (MCP) and its route: the bar ends the session, tidying as began, and names the agent.
   const agentEnded = await mcp(async (c) => c.callTool({ name: 'hands_end_session', arguments: { tidy: 'hide' } }));
   assert.equal(agentEnded.isError ?? false, false, JSON.stringify(agentEnded));
   const endedBody = JSON.parse(agentEnded.content[0].text);
