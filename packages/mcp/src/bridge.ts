@@ -225,8 +225,15 @@ export function computeIdentifyProof(token: string, challenge: string): string {
   return crypto.createHmac('sha256', token).update(`foveo-identify:${challenge}`).digest('hex');
 }
 
+/** Asks for the port at `at`. It says who asks without holding the token, as whoever listens there may not be Foveo. */
+function stepAsideProof(token: string, at: number): string {
+  return `${at}.${crypto.createHmac('sha256', token).update(`foveo-step-aside:${at}`).digest('hex')}`;
+}
+
 export interface BridgeHandle {
   mode: 'owner' | 'shared' | 'port-conflict';
+  /** Which bridge a shared one goes to. */
+  id?: string;
   port: number;
   host: string;
   pairing?: PairingManager;
@@ -244,6 +251,8 @@ export interface StartBridgeOptions {
   pairing?: PairingManager;
   targetsUrl?: string;
   targetsToken?: string;
+  /** Gives the port up to a daemon that asks for it, once the answer is sent. An agent's session has this, a daemon doesn't. */
+  stepAside?: () => void;
 }
 
 export function isExtensionOrigin(origin: string | undefined): boolean {
@@ -414,6 +423,8 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
   let webhookWantsPictures: boolean | undefined;
   const activeTransports = new Set<StreamableHTTPServerTransport>();
   const hands = new HandsHub(store.paths.baseDir);
+  /** Another one on the same port has none of this one's sessions. */
+  const bridgeId = crypto.randomUUID();
   // Hands answers only this machine unless the user allows paired devices.
   const publicMode = Boolean(options.publicUrl) || !['127.0.0.1', 'localhost', '::1'].includes(host);
 
@@ -460,6 +471,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
           ok: true,
           service: 'foveo',
           version: SERVER_VERSION,
+          bridge: bridgeId,
           proof: computeIdentifyProof(token, challenge),
           tailscalePair: await offersTailscalePair(req, actualPort),
         },
@@ -711,6 +723,20 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
       setCorsHeaders(res, origin, isAllowedOrigin);
       res.statusCode = 204;
       res.end();
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/bridge/step-aside') {
+      const proof = String(req.headers['x-foveo-step-aside'] ?? ''), at = Number.parseInt(proof, 10);
+      const { stepAside } = options;
+      if (!(Math.abs(Date.now() - at) < 10_000) || !verifyToken(stepAsideProof(token, at), proof)) {
+        sendJson(res, 401, { ok: false, error: 'Invalid or missing proof' }, origin);
+      } else if (!stepAside || hands.busy) {
+        sendJson(res, 409, { ok: false, error: stepAside ? 'A Hands plan is running here, or ended in the last minute' : 'This bridge is a daemon' }, origin);
+      } else {
+        res.once('close', stepAside);
+        sendJson(res, 200, { ok: true }, origin);
+      }
       return;
     }
 
@@ -1090,7 +1116,8 @@ export function createBridgeServer(options: StartBridgeOptions): http.Server {
   return createBridgeServerContext(options).server;
 }
 
-export async function probeExistingBridge(host: string, port: number, token: string, timeoutMs = 1500): Promise<boolean> {
+/** Which Foveo bridge with this token listens there, or false. One from before bridges had ids is always the same. */
+export async function probeExistingBridge(host: string, port: number, token: string, timeoutMs = 1500): Promise<string | false> {
   const challenge = crypto.randomBytes(16).toString('hex');
   const expectedProof = computeIdentifyProof(token, challenge);
 
@@ -1115,6 +1142,7 @@ export async function probeExistingBridge(host: string, port: number, token: str
             const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
               ok?: boolean;
               service?: string;
+              bridge?: string;
               proof?: string;
             };
             if (!parsed.ok || parsed.service !== 'foveo' || typeof parsed.proof !== 'string') {
@@ -1123,7 +1151,7 @@ export async function probeExistingBridge(host: string, port: number, token: str
             }
             const a = Buffer.from(expectedProof, 'utf8');
             const b = Buffer.from(parsed.proof, 'utf8');
-            resolve(a.length === b.length && crypto.timingSafeEqual(a, b));
+            resolve(a.length === b.length && crypto.timingSafeEqual(a, b) && (parsed.bridge || 'unnamed'));
           } catch {
             resolve(false);
           }
@@ -1204,6 +1232,22 @@ export async function requestPairCodeFromRunningBridge(host: string, port: numbe
   return data?.code && /^[A-HJ-NP-Z2-9]{3}-[A-HJ-NP-Z2-9]{3}$/.test(data.code) ? data.code : null;
 }
 
+/** Asks an agent's session that holds the port to give it up. False when it says no: a daemon, a session with Hands work, an older Foveo. */
+export async function askToStepAside(host: string, port: number, token: string): Promise<boolean> {
+  try {
+    const response = await fetch(`http://${host}:${port}/bridge/step-aside`, {
+      method: 'POST',
+      headers: { 'X-Foveo-Step-Aside': stepAsideProof(token, Date.now()) },
+      redirect: 'error',
+      signal: AbortSignal.timeout(1500),
+    });
+    return response.ok;
+  } catch {
+    // Gone between two looks at the port is no refusal.
+    return true;
+  }
+}
+
 export async function startBridge(options: StartBridgeOptions): Promise<BridgeHandle> {
   const host = options.host || BRIDGE_HOST;
   const ctx = createBridgeServerContext(options);
@@ -1211,8 +1255,10 @@ export async function startBridge(options: StartBridgeOptions): Promise<BridgeHa
   return new Promise((resolve, reject) => {
     const onError = async (err: NodeJS.ErrnoException) => {
       if (err.code === 'EADDRINUSE') {
+        ctx.hands.close();
         const alreadyRunning = await probeExistingBridge(host, options.port, options.token);
         resolve({
+          ...(alreadyRunning ? { id: alreadyRunning } : {}),
           mode: alreadyRunning ? 'shared' : 'port-conflict',
           port: options.port,
           host,

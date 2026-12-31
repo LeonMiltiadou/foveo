@@ -109,6 +109,7 @@ npx foveo --daemon
 
 - Serves Streamable HTTP MCP at `POST /mcp` (authenticate with `Authorization: Bearer <token>` or `X-Foveo-Token: <token>`).
 - Serves the Chrome extension bridge on the same port (`/health`, `/pins`, `/pins/resolve`, `/targets`, `/pair`).
+- Has first claim on its port. Agent sessions serve the bridge themselves whenever none answers, and hand the port back when a daemon starts, unless a Hands plan is running there or ended in the last minute. For Hands, a hand-back is a hub restart.
 - Shares the same disk store (`~/.foveo`) and MCP tools (`get_pins`, `resolve_pins`, `clear_pins`) with numbered batch isolation (`#1`, `#2`, ...).
 
 ### Recent AI Inbox

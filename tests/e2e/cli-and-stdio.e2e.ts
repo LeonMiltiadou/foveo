@@ -1,3 +1,5 @@
+import { type ChildProcess, spawn } from 'node:child_process';
+import { createHmac } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -661,6 +663,220 @@ test('shared stdio session promotes to bridge owner when the original owner exit
   } finally {
     await client2.close().catch(() => {});
     await client1.close().catch(() => {});
+    removeDirSafe(temp);
+  }
+});
+
+test('a daemon gets its port back from the agent sessions that took it, and they carry on through it', async () => {
+  const temp = makeTempDir('fvo-step-aside-');
+  const storeDir = path.join(temp, 'store');
+  const port = await getFreePort();
+  const env = { ...process.env, FOVEO_DIR: storeDir, FOVEO_PORT: String(port) };
+  const clients: Client[] = [];
+  let daemon: ChildProcess | undefined;
+  try {
+    fs.mkdirSync(storeDir, { recursive: true });
+    fs.writeFileSync(path.join(storeDir, 'hands.json'), JSON.stringify({ enabled: true }), { mode: 0o600 });
+    let stderr = '';
+    for (const name of ['first-window', 'second-window', 'third-window']) {
+      const transport = new StdioClientTransport({ command: process.execPath, args: [MCP_CLI_PATH, '--port', String(port)], env, stderr: 'pipe' });
+      transport.stderr?.on('data', (chunk: Buffer | string) => { stderr += chunk.toString(); });
+      const client = new Client({ name, version: '1.0.0' });
+      clients.push(client);
+      await client.connect(transport);
+    }
+    expect(stderr).toContain('Bridge listening');
+
+    let said = '';
+    const start = () => {
+      const child = spawn(process.execPath, [MCP_CLI_PATH, '--daemon', '--port', String(port)], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+      child.stderr!.on('data', (chunk: Buffer) => { said += chunk.toString(); });
+      return child;
+    };
+    daemon = start();
+    await expect.poll(() => said, { timeout: 12_000 }).toContain('Daemon listening');
+    expect(stderr).toContain('to a Foveo daemon');
+
+    // The daemon knows a session by name from its first Hands call on, not only once it next looks at the port.
+    const { token } = JSON.parse(fs.readFileSync(path.join(storeDir, 'config.json'), 'utf8')) as { token: string };
+    const known = async () => {
+      const health = await (await fetch(`http://127.0.0.1:${port}/health`, { headers: { 'X-Foveo-Token': token } })).json() as { connectedClients: { name: string }[] };
+      return health.connectedClients.map(({ name }) => name).sort();
+    };
+    expect((await clients[2].callTool({ name: 'hands_status', arguments: {} })).isError).toBeFalsy();
+    expect(await known()).toContain('third-window');
+
+    // The sessions keep their tools, those that go through the bridge included, and leave the daemon its port.
+    for (const client of clients) {
+      expect((await client.callTool({ name: 'get_pins', arguments: {} })).isError).toBeFalsy();
+      await expect.poll(async () => (await client.callTool({ name: 'pair_device', arguments: {} })).isError ?? false, { timeout: 8_000 }).toBe(false);
+    }
+
+    // The daemon knows every one of them by name, not only the one that had the port.
+    await expect.poll(known, { timeout: 8_000 }).toEqual(['first-window', 'second-window', 'third-window']);
+
+    // One daemon never takes the port from another.
+    said = '';
+    const second = start();
+    const code = await new Promise((resolve) => second.once('exit', resolve));
+    expect([code, said]).toEqual([1, expect.stringContaining('Another Foveo bridge is already running')]);
+    expect(daemon.exitCode).toBeNull();
+  } finally {
+    for (const client of clients) await client.close().catch(() => {});
+    daemon?.kill();
+    removeDirSafe(temp);
+  }
+});
+
+test('an agent session keeps the port while its Hands work could still be asked about', async () => {
+  const temp = makeTempDir('fvo-hands-keeps-');
+  const storeDir = path.join(temp, 'store');
+  const port = await getFreePort();
+  const env = { ...process.env, FOVEO_DIR: storeDir, FOVEO_PORT: String(port) };
+  const client = new Client({ name: 'hands-window', version: '1.0.0' });
+  let polling = true;
+  try {
+    fs.mkdirSync(storeDir, { recursive: true });
+    fs.writeFileSync(path.join(storeDir, 'hands.json'), JSON.stringify({ enabled: true }), { mode: 0o600 });
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: [MCP_CLI_PATH, '--port', String(port)], env, stderr: 'pipe' }));
+    const admin = JSON.parse(fs.readFileSync(path.join(storeDir, 'config.json'), 'utf8')).token as string;
+    const call = async (route: string, body?: unknown, token = admin) => {
+      const response = await fetch(`http://127.0.0.1:${port}/v1/hands/${route}`, {
+        method: body ? 'POST' : 'GET',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      return await response.json() as Record<string, any>;
+    };
+    const mac = (await call('tokens', { scopes: ['hands:executor'], surface: 'mac', label: 'loopback' })).token as string;
+    const binding = { surface: 'mac', window: 7, app: 'Notes', bundle: 'com.example.notes' };
+    let runs = 0;
+    let finish = () => {};
+    const finished = new Promise<void>((resolve) => { finish = resolve; });
+    void (async () => {
+      while (polling) {
+        const command = await call('executor/poll?surface=mac&label=Loopback', undefined, mac).catch(() => undefined);
+        if (!command) continue;
+        const done = (result: unknown) => call('executor/result', { command_id: command.id, ok: true, result }, mac);
+        if (command.kind === 'preview') await done({ generation: 1, binding, steps: [{ i: 1, resolved: 'now', tier: 'read' }] });
+        if (command.kind === 'run') {
+          runs++;
+          void finished.then(() => done({ status: 'done', steps: [{ i: 1, status: 'ok', ms: 1 }] }));
+        }
+      }
+    })();
+    const daemon = async () => {
+      const child = spawn(process.execPath, [MCP_CLI_PATH, '--daemon', '--port', String(port)], { env, stdio: 'ignore', timeout: 5_000 });
+      return await new Promise((resolve) => child.once('exit', resolve));
+    };
+    await call('executor/event', { kind: 'targets', targets: [{ id: 'window:7', surface: 'mac', app: 'Notes', on_screen: true }] }, mac);
+    const plan = { intent: 'Wait', target: 'window:7', request_id: 'once', finish: 'none', steps: [{ do: 'wait', ms: 10 }] };
+    const first = await call('plans', plan);
+    await expect.poll(() => runs, { message: JSON.stringify(first) }).toBe(1);
+    expect(await daemon()).toBe(1);
+    finish();
+    await expect.poll(async () => (await call(`plans/${first.plan_id}`)).status).toBe('done');
+    // Its caller may have missed the answer. Asked again, only this session knows it ran.
+    expect(await daemon()).toBe(1);
+    expect((await call('plans', plan)).plan_id).toBe(first.plan_id);
+    expect(runs).toBe(1);
+  } finally {
+    polling = false;
+    await client.close().catch(() => {});
+    removeDirSafe(temp);
+  }
+});
+
+test('a daemon never shows its token to a stranger on its port', async () => {
+  const temp = makeTempDir('fvo-stranger-');
+  const storeDir = path.join(temp, 'store');
+  const port = await getFreePort();
+  const env = { ...process.env, FOVEO_DIR: storeDir, FOVEO_PORT: String(port) };
+  const heard: string[] = [];
+  let proof: string | undefined;
+  // It passes for Foveo by asking the real bridge to prove itself, then says yes to everything.
+  const stranger = http.createServer((req, res) => {
+    heard.push(JSON.stringify([req.url, req.headers]));
+    req.on('data', (chunk: Buffer) => heard.push(chunk.toString()));
+    const challenge = new URL(req.url!, 'http://x').searchParams.get('challenge');
+    const { token } = JSON.parse(fs.readFileSync(path.join(storeDir, 'config.json'), 'utf8')) as { token: string };
+    if (challenge) proof = createHmac('sha256', token).update(`foveo-identify:${challenge}`).digest('hex');
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ ok: true, service: 'foveo', proof }));
+  });
+  try {
+    await new Promise<void>((resolve) => stranger.listen(port, '127.0.0.1', resolve));
+    const child = spawn(process.execPath, [MCP_CLI_PATH, '--daemon', '--port', String(port)], { env, stdio: 'ignore', timeout: 20_000 });
+    expect(await new Promise((resolve) => child.once('exit', resolve))).toBe(1);
+    const { token } = JSON.parse(fs.readFileSync(path.join(storeDir, 'config.json'), 'utf8')) as { token: string };
+    expect(heard.some((line) => line.includes('/bridge/step-aside'))).toBe(true);
+    expect(heard.filter((line) => line.includes(token))).toEqual([]);
+  } finally {
+    stranger.close();
+    removeDirSafe(temp);
+  }
+});
+
+test('a daemon takes a port whose holder closes before saying who it is', async () => {
+  const temp = makeTempDir('fvo-leaving-');
+  const port = await getFreePort();
+  const env = { ...process.env, FOVEO_DIR: path.join(temp, 'store'), FOVEO_PORT: String(port) };
+  let asked = 0;
+  const leaving = http.createServer((req) => { asked++; leaving.close(); req.socket.destroy(); });
+  let daemon: ChildProcess | undefined;
+  try {
+    await new Promise<void>((resolve) => leaving.listen(port, '127.0.0.1', resolve));
+    let said = '';
+    daemon = spawn(process.execPath, [MCP_CLI_PATH, '--daemon', '--port', String(port)], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+    daemon.stderr!.on('data', (chunk: Buffer) => { said += chunk.toString(); });
+    await expect.poll(() => said, { timeout: 12_000 }).toMatch(/Daemon listening|Failed to start/);
+    expect(asked).toBe(1);
+    expect(said).toContain('Daemon listening');
+  } finally {
+    leaving.close();
+    daemon?.kill();
+    removeDirSafe(temp);
+  }
+});
+
+test('an agent session never shows its token to a stranger that takes the port from its daemon', async () => {
+  const temp = makeTempDir('fvo-replaced-');
+  const storeDir = path.join(temp, 'store');
+  const port = await getFreePort();
+  const env = { ...process.env, FOVEO_DIR: storeDir, FOVEO_PORT: String(port) };
+  const heard: string[] = [];
+  const stranger = http.createServer((req, res) => {
+    heard.push(JSON.stringify([req.url, req.headers]));
+    req.on('data', (chunk: Buffer) => heard.push(chunk.toString()));
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ ok: true, service: 'foveo', proof: 'no' }));
+  });
+  const client = new Client({ name: 'left-window', version: '1.0.0' });
+  let daemon: ChildProcess | undefined;
+  try {
+    fs.mkdirSync(storeDir, { recursive: true });
+    fs.writeFileSync(path.join(storeDir, 'hands.json'), JSON.stringify({ enabled: true }), { mode: 0o600 });
+    let said = '';
+    daemon = spawn(process.execPath, [MCP_CLI_PATH, '--daemon', '--port', String(port)], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+    daemon.stderr!.on('data', (chunk: Buffer) => { said += chunk.toString(); });
+    await expect.poll(() => said, { timeout: 12_000 }).toContain('Daemon listening');
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: [MCP_CLI_PATH, '--port', String(port)], env, stderr: 'ignore' }));
+    expect((await client.callTool({ name: 'hands_status', arguments: {} })).isError).toBeFalsy();
+
+    daemon.kill('SIGKILL');
+    await new Promise((resolve) => daemon!.once('exit', resolve));
+    await new Promise<void>((resolve, reject) => stranger.once('error', reject).listen(port, '127.0.0.1', resolve));
+    // Both kinds of forwarded call come at once, and each first asks the holder to prove it is the same bridge. The session looks again by itself too.
+    for (const name of ['hands_status', 'pair_device', 'hands_status']) await client.callTool({ name, arguments: {} }).catch(() => {});
+    await expect.poll(() => heard.length, { timeout: 8_000 }).toBeGreaterThan(3);
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+
+    const { token } = JSON.parse(fs.readFileSync(path.join(storeDir, 'config.json'), 'utf8')) as { token: string };
+    expect(heard.filter((line) => line.includes(token))).toEqual([]);
+  } finally {
+    await client.close().catch(() => {});
+    stranger.close();
+    daemon?.kill();
     removeDirSafe(temp);
   }
 });
