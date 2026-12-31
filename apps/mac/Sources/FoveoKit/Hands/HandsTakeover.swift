@@ -212,7 +212,10 @@ final class HandsGate: @unchecked Sendable {
         guard state.compareExchange(pauses << 8 | State.taken.rawValue, (pauses + 1) << 8 | State.watching.rawValue) else { return false }
         resumedThrough.value = lastInput.value
         // From their phone there is no pointer to move off the bar: any move is them.
-        if fromTheBar { pillGrace() } else { anchorAtPointer() }
+        if fromTheBar { pillGrace() } else {
+            graceUntil.value = 0
+            anchorAtPointer()
+        }
         return true
     }
     /// Goes up each time the person gives the Mac back.

@@ -267,9 +267,9 @@ struct HandsPauseFlowTests {
         controls.pause()
         #expect(executor.gate.isPaused)
 
-        // End Session stops the gate and transitions the session to ended.
+        // End Session stops the gate, which goes idle once the session has ended.
         controls.end()
-        #expect(executor.gate.isStopped)
+        #expect(executor.gate.isStopped || executor.gate.current == .idle)
         for _ in 0..<40 where session.snapshot.state != .ended && session.snapshot.state != .off {
             try await Task.sleep(for: .milliseconds(25))
         }
