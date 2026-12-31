@@ -53,6 +53,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private static let welcomeDelay: TimeInterval = 0.4
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        DiagnosticLog.info("app", "launch", [
+            "dev": .bool(dev),
+            "version": .string(AppVersion.current() ?? "unknown"),
+        ])
         for step in LaunchStep.plan(dev: dev) {
             run(step)
             ranSteps.append(step)
@@ -106,6 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !dev, !pairing, Outside.allows("remote-pair"), urls.count == 1,
               let incoming = urls.first else { return }
         guard let link = try? PairLink(incoming), let host = link.url.host else {
+            DiagnosticLog.warn("pairing", "url_open.invalid")
             Outside.alert(PairLink.PairError.invalid)
             return
         }
@@ -120,9 +125,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             defer { pairing = false }
             do {
                 _ = try await link.connect(save: BridgeSettings.save)
+                DiagnosticLog.info("pairing", "url_open.ok", [
+                    "host": .string(DiagnosticFileLogger.safeHost(from: link.url) ?? host),
+                ])
                 if !BridgeClient.local(link.url) { LocalInbox.shared.stop() }
                 FoveoStudioWindow.showSettings(.connections)
-            } catch { Outside.alert(error) }
+            } catch {
+                DiagnosticLog.warn("pairing", "url_open.failed", [
+                    "host": .string(DiagnosticFileLogger.safeHost(from: link.url) ?? host),
+                    "reason": .string(String(describing: error)),
+                ])
+                Outside.alert(error)
+            }
         }
     }
 
@@ -272,7 +286,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case .handBackAreaShortcut:
                 NativeShortcuts.restoreOriginal()
             case .log:
-                Log.app.notice("quit")
+                DiagnosticLog.notice("app", "quit")
+                DiagnosticLog.flush()
                 ActivityLog.record(.quit)
                 ActivityLog.flush()
             }

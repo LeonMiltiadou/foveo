@@ -78,6 +78,7 @@ export async function startBuiltDaemon(options: {
   targetsUrl?: string;
   targetsToken?: string;
   retentionDays?: number | string;
+  extraEnv?: Record<string, string>;
 }): Promise<DaemonHandle> {
   assertBuiltArtifacts();
 
@@ -106,6 +107,9 @@ export async function startBuiltDaemon(options: {
     env.FOVEO_RETENTION_DAYS = String(options.retentionDays);
   } else {
     delete env.FOVEO_RETENTION_DAYS;
+  }
+  if (options.extraEnv) {
+    Object.assign(env, options.extraEnv);
   }
 
   const proc = spawn(process.execPath, cliArgs, {

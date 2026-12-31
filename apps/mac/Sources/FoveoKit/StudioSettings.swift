@@ -193,6 +193,7 @@ struct SettingsContent: View {
     let section: SettingsSection
     @State var setup = BridgeSetup()
     @ObservedObject var updater: Updater = .shared
+    @State private var copiedDiagnostics = false
 
     init(model: SettingsModel, section: SettingsSection, setup: BridgeSetup? = nil) {
         self.model = model
@@ -357,6 +358,26 @@ struct SettingsContent: View {
             .padding(.top, 4)
             Spacer(minLength: 0)
             SettingsGroup {
+                SettingsRow("Diagnostic logs", detail: "Local only. No tokens, page text, or screenshots.") {
+                    HStack(spacing: 8) {
+                        Button("Open Logs") { DiagnosticLog.openLogsFolder() }
+                            .buttonStyle(StudioButton(small: true))
+                        Button(copiedDiagnostics ? "Copied" : "Copy Diagnostics") {
+                            DiagnosticLog.copyDiagnosticsToClipboard(
+                                appVersion: appVersion,
+                                bridgeAddress: setup.saved,
+                                hubVersion: setup.hubVersion,
+                                handsEnabled: setup.handsEnabled
+                            )
+                            copiedDiagnostics = true
+                            Task { @MainActor in
+                                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                                copiedDiagnostics = false
+                            }
+                        }
+                        .buttonStyle(StudioButton(small: true))
+                    }
+                }
                 SettingsRow("Uninstall Foveo", detail: "Restores macOS screenshot settings and keeps your captures") {
                     Button("Uninstall…", role: .destructive) { Uninstaller.confirmAndRun() }
                         .buttonStyle(StudioButton(small: true))

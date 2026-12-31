@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import type http from 'node:http';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
+import type { DiagnosticLogger, LogFields } from '../logger.js';
 import {
   DecisionInputSchema,
   EndSessionInputSchema,
@@ -509,7 +510,7 @@ export class HandsHub {
   /** When a Foveo for Mac from before tokens were made for one surface last tried to connect. */
   private oldMacAt = 0;
 
-  constructor(private readonly baseDir: string) {
+  constructor(private readonly baseDir: string, private readonly diagLogger?: DiagnosticLogger) {
     this.paths = handsPaths(baseDir);
     this.sweep = setInterval(() => this.sweepExecutors(), 5_000);
     this.sweep.unref?.();
@@ -544,6 +545,54 @@ export class HandsHub {
     const frame = this.frame(event);
     for (const sub of this.subscribers) this.write(sub, frame);
     this.log(event);
+    this.logDiagnosticEvent(kind, data);
+  }
+
+  private logDiagnosticEvent(kind: EventKind, data: Record<string, unknown>): void {
+    if (!this.diagLogger) return;
+    if (kind === 'executor.connected' || kind === 'executor.disconnected') {
+      this.diagLogger.info('hands', kind, {
+        surface: typeof data.surface === 'string' ? data.surface : undefined,
+      });
+      return;
+    }
+    if (kind === 'session.state') {
+      this.diagLogger.info('hands', 'session.state', {
+        state: typeof data.state === 'string' ? data.state : undefined,
+        by: typeof data.by === 'string' ? data.by : undefined,
+        handback: typeof data.handback === 'string' ? data.handback : undefined,
+        surface: typeof data.surface === 'string' ? data.surface : undefined,
+      });
+      return;
+    }
+    if (kind === 'plan.received') {
+      this.diagLogger.info('hands', 'plan.received', {
+        planId: typeof data.plan_id === 'string' ? data.plan_id : undefined,
+        verdict: typeof data.verdict === 'string' ? data.verdict : undefined,
+        stepCount: Array.isArray(data.steps) ? data.steps.length : undefined,
+      });
+      return;
+    }
+    if (kind === 'plan.paused' || kind === 'plan.resumed' || kind === 'human.took_over') {
+      this.diagLogger.info('hands', kind, {
+        planId: typeof data.plan_id === 'string' ? data.plan_id : undefined,
+        by: typeof data.by === 'string' ? data.by : undefined,
+        reason: typeof data.reason === 'string' ? data.reason : undefined,
+        surface: typeof data.surface === 'string' ? data.surface : undefined,
+      });
+      return;
+    }
+    if (kind === 'plan.finished') {
+      const status = typeof data.status === 'string' ? data.status : undefined;
+      const level = status === 'error' ? 'error' : status === 'denied' || status === 'unconfirmed' ? 'warn' : 'info';
+      const fields: LogFields = {
+        planId: typeof data.plan_id === 'string' ? data.plan_id : undefined,
+        status,
+        reason: typeof data.reason === 'string' ? data.reason : undefined,
+        stepCount: Array.isArray(data.steps) ? data.steps.length : undefined,
+      };
+      this.diagLogger.write(level, 'hands', 'plan.finished', fields);
+    }
   }
 
   private frame(event: HandsEvent): string {
