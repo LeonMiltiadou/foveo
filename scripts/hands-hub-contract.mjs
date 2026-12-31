@@ -202,7 +202,7 @@ class Loopback {
               skipped_unsaved: [{ id: 'window:78', app: 'TextEdit', title: 'Draft.txt', reason: 'unsaved_changes' }],
             }
           : { state: 'ended', hidden: cmd.tidy === 'hide' ? 2 : 0, returned: cmd.tidy === 'hide' })
-        : { state: 'thinking', agent_windows: 1 };
+        : cmd.op === 'press_end' ? { state: 'ended', ...(this.idle ? {} : { pressed: true }) } : cmd.op === 'press_pause' && !this.idle ? { state: 'paused', pressed: true } : { state: 'thinking', agent_windows: 1 };
       await this.post('result', { command_id: cmd.id, ok: true, result });
     }
   }
@@ -971,7 +971,9 @@ try {
   assert.equal((await api('POST', '/v1/hands/plans', tokens.run, notePlan('held-by-person'))).body.error, 'paused_by_user');
   assert.equal(mac.sessions.filter(c => c.op === 'end').length, 0);
   await mac.post('event', { kind: 'session.state', state: 'thinking', started_at: started });
-  assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.session.last_takeover_at, undefined);
+  const lastHad = async () => Date.parse((await api('GET', '/v1/hands/status', tokens.read)).body.session.last_takeover_at);
+  const hadBefore = await lastHad();
+  assert.ok(hadBefore > 0, 'said before any takeover too, since when a Mac has been here');
   // The person took the Mac over. No agent call gets past it, and only a hands:decide token can resume the hold it names.
   const hold = { id: 'h_first', reason: 'click', at: started };
   const resume = (token, id) => api('POST', '/v1/hands/session/resume', token, { hold: id });
@@ -999,7 +1001,32 @@ try {
   assert.deepEqual([handedBack.status, handedBack.body], [200, { ok: true, session: { state: 'thinking' } }]);
   // The hold is over, but whoever looked before it can still tell that the person had the Mac since.
   const after = (await api('GET', '/v1/hands/status', tokens.read)).body.session;
-  assert.deepEqual([after.hold, Date.parse(after.last_takeover_at) > 0], [undefined, true]);
+  assert.deepEqual([after.hold, Date.parse(after.last_takeover_at) > hadBefore], [undefined, true]);
+  // The bar's Pause and End, pressed in an app that may also press Resume, never by an agent.
+  const press = (token, button) => api('POST', '/v1/hands/session/press', token, { button });
+  for (const button of ['pause', 'end']) for (const token of [tokens.run, tokens.read]) assert.equal((await press(token, button)).status, 403);
+  assert.equal((await press(decide, 'resume')).status, 400);
+  assert.deepEqual((await press(decide, 'pause')).body, { ok: true, session: { state: 'paused', pressed: true } });
+  assert.equal(mac.sessions.at(-1).op, 'press_pause');
+  // Nothing to pause, or a Foveo on the Mac from before these buttons: never told it worked.
+  mac.idle = true;
+  const onHold = async () => (await api('GET', '/v1/hands/status', tokens.read)).body.session.ended_by_person;
+  for (const button of ['pause', 'end']) {
+    const none = await press(decide, button);
+    assert.deepEqual([none.status, none.body.error, await onHold()], [409, 'not_pressed', undefined]);
+  }
+  mac.idle = false;
+  // New work is held before the answer: the Mac's own word on an End may come later, and here never does.
+  assert.deepEqual((await press(decide, 'end')).body, { ok: true, session: { state: 'ended', pressed: true } });
+  assert.deepEqual([mac.sessions.at(-1).op, await onHold()], ['press_end', true]);
+  // Off and on again is the person's own yes to new work, but never to work after the End that follows.
+  for (const endsAgain of [true, false]) {
+    writePolicy({ enabled: false });
+    await onHold();
+    writePolicy({ enabled: true });
+    if (endsAgain) assert.equal((await press(decide, 'end')).status, 200);
+    assert.equal(await onHold(), endsAgain || undefined);
+  }
   assert.equal((await resume(decide, 'h_second')).body.error, 'not_held');
   // Only a pass made for the Mac connects as the Mac, whatever the mode. A pass made for Chrome never does.
   const poses = [await mint(['hands:executor']), await mint(['hands:executor'], 'browser'), admin];

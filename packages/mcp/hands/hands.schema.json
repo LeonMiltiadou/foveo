@@ -137,6 +137,7 @@
     { "method": "POST", "path": "/v1/hands/decisions/:id", "scopes": ["hands:decide"], "body": "DecisionInput" },
     { "method": "POST", "path": "/v1/hands/session/end", "scopes": ["hands:run"], "body": "EndSessionInput" },
     { "method": "POST", "path": "/v1/hands/session/resume", "scopes": ["hands:decide"], "body": "ResumeInput" },
+    { "method": "POST", "path": "/v1/hands/session/press", "scopes": ["hands:decide"], "body": "PressInput" },
     { "method": "GET", "path": "/v1/hands/events", "scopes": ["hands:read"] },
     { "method": "GET", "path": "/v1/hands/executor/poll", "scopes": ["hands:executor"] },
     { "method": "POST", "path": "/v1/hands/executor/result", "scopes": ["hands:executor"], "body": "ExecutorResult" },
@@ -1031,13 +1032,21 @@
       "required": ["hold"],
       "additionalProperties": false
     },
+    "PressInput": {
+      "type": "object",
+      "properties": {
+        "button": { "type": "string", "enum": ["pause", "end"], "description": "The bar's Pause or End, pressed by the person in an app of their own" }
+      },
+      "required": ["button"],
+      "additionalProperties": false
+    },
     "SessionCommand": {
-      "description": "The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session), hand_over leaves the Mac to the person because a plan met a password field before it ran, resume gives it back to the agent, settle asks about a plan that ended without the Mac's word. Answered at once, except settle: only once no plan the Mac was given before is left running.",
+      "description": "The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session), hand_over leaves the Mac to the person because a plan met a password field before it ran, resume gives it back to the agent, press_pause and press_end are the bar's own buttons pressed by the person in another app, settle asks about a plan that ended without the Mac's word. Answered at once, except settle: only once no plan the Mac was given before is left running.",
       "type": "object",
       "properties": {
         "id": { "type": "string" },
         "kind": { "const": "session" },
-        "op": { "type": "string", "enum": ["touch", "end", "hand_over", "resume", "settle"] },
+        "op": { "type": "string", "enum": ["touch", "end", "hand_over", "resume", "press_pause", "press_end", "settle"] },
         "hold": { "type": "string", "maxLength": 64 },
         "tidy": { "$ref": "#/$defs/Tidy" },
         "agent": { "type": "string", "maxLength": 100 }
@@ -1113,6 +1122,7 @@
       "type": "object",
       "properties": {
         "refused": { "type": "string", "enum": ["not_held", "screen_locked", "busy", "takeover_unavailable"], "description": "Why a resume did nothing" },
+        "pressed": { "type": "boolean", "description": "For press_pause and press_end: whether this press took" },
         "person_busy": { "type": "boolean" },
         "state": { "$ref": "#/$defs/SessionState" },
         "handback": { "type": "string", "enum": ["secure_input", "secure_field", "taken_over"], "description": "Why a paused session is handing control back to the person" },
