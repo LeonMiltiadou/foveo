@@ -972,7 +972,8 @@ export type ResumeInput = {
 export type SessionCommand = {
   id: string;
   kind: "session";
-  op: "touch" | "end" | "hand_over" | "resume";
+  /** settle: answered once no plan it was given before is left running */
+  op: "touch" | "end" | "hand_over" | "resume" | "settle";
   hold?: string;
   tidy?: Tidy;
   agent?: string;
@@ -1086,8 +1087,6 @@ export type ExecutorEvent = {
   /** Why a paused session is handing control back to the person */
   handback?: "secure_input" | "secure_field" | "taken_over";
   hold?: Hold;
-  /** session.state: whether a plan still runs on the Mac */
-  running?: boolean;
   started_at?: string;
   agent_windows?: number;
   opened_windows?: OpenedWindow[];

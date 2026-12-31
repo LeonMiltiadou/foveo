@@ -360,7 +360,7 @@ struct HandsHoldTests {
             try rig.hub.policy(["clients": mode])
             let turnedAway = try await BridgeClient.session.data(for: pose("poll?surface=mac&label=Pose")).1 as? HTTPURLResponse
             #expect(turnedAway?.statusCode == 403, "\(mode)")
-            let claim = try await BridgeClient.session.data(for: pose("event", ["kind": "session.state", "state": "thinking", "running": false])).1 as? HTTPURLResponse
+            let claim = try await BridgeClient.session.data(for: pose("event", ["kind": "session.state", "state": "thinking"])).1 as? HTTPURLResponse
             #expect(claim?.statusCode == 409, "\(mode)")
         }
         #expect(try await rig.hold().string("id") == hold.string("id"), "The hub still knows he has it.")
@@ -392,7 +392,7 @@ struct HandsHoldTests {
         #expect(try await rig.post("look", ["target": "mac"], as: "chat:2").body.string("error") != "busy")
     }
 
-    @Test(.timeLimit(.minutes(1))) func aLostLinkKeepsTheMacTheirsUntilItSaysNothingRuns() async throws {
+    @Test(.timeLimit(.minutes(1))) func aLostLinkKeepsTheMacTheirsUntilTheRunIsOver() async throws {
         let rig = try await Rig()
         defer { rig.hub.stop() }
         let started = try await rig.plan("long", ms: 6_000).body
@@ -403,14 +403,20 @@ struct HandsHoldTests {
         #expect(try await other() == "busy")
         #expect(try await rig.post("session/end", [:]).body.string("error") == "no_executor", "Nobody can say it stopped.")
         #expect(try await other() == "busy")
-        // Back while the run still goes on, then once it is over.
+        // Back while the run still goes on. An old report settles nothing: the hub asks, and the Mac answers once it is over.
         rig.hub.hands.attach(rig.executor)
         rig.executor.announceSession()
-        #expect(rig.executor.isBusy)
-        #expect(try await other() == "busy")
-        try await until("the run ends") { !rig.executor.isBusy }
-        rig.executor.announceSession()
-        #expect(try await other() != "busy")
+        while rig.executor.isBusy {
+            let said = try await other()
+            #expect(said == "busy" || !rig.executor.isBusy)
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        var said = "busy"
+        for _ in 0..<80 where said == "busy" {
+            try await Task.sleep(for: .milliseconds(200))
+            said = try await other()
+        }
+        #expect(said != "busy")
     }
 
     /// A decider listening, as a wrapper with its own Allow would, and one app a plan can open.

@@ -1025,7 +1025,7 @@ export type ResumeInput = z.output<typeof ResumeInputSchema>;
 export const SessionCommandSchema = z.strictObject({
   id: z.string(),
   kind: z.literal("session"),
-  op: z.enum(["touch","end","hand_over","resume"]),
+  op: z.enum(["touch","end","hand_over","resume","settle"]).describe("settle: answered once no plan it was given before is left running"),
   hold: z.string().max(64).optional(),
   tidy: TidySchema.optional(),
   agent: z.string().max(100).optional(),
@@ -1140,7 +1140,6 @@ export const ExecutorEventSchema = z.strictObject({
   state: SessionStateSchema.optional(),
   handback: z.enum(["secure_input","secure_field","taken_over"]).optional().describe("Why a paused session is handing control back to the person"),
   hold: HoldSchema.optional(),
-  running: z.boolean().optional().describe("session.state: whether a plan still runs on the Mac"),
   started_at: z.string().max(40).optional(),
   agent_windows: z.number().int().min(0).optional(),
   opened_windows: z.array(OpenedWindowSchema).max(100).optional(),

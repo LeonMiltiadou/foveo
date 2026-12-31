@@ -493,8 +493,9 @@ export class HandsHub {
   private agent?: string;
   /** With driver-only: whose the Mac is, from its first move until the session ends. */
   private owner?: Caller;
-  /** The owner's last run ended without the Mac's word. It stays theirs until the Mac says nothing runs. */
-  private unsure = false;
+  /** The owner's last run, when it ended without the Mac's word. It stays theirs until the Mac says nothing is left of it. */
+  private doubt?: Plan;
+  private settling = false;
   /** When a Foveo for Mac from before tokens were made for one surface last tried to connect. */
   private oldMacAt = 0;
 
@@ -625,6 +626,7 @@ export class HandsHub {
   private sweepExecutors(): void {
     const enabled = this.followSwitch();
     if (this.active && !enabled) this.stop(this.active.plan_id, { action: 'stop' });
+    this.settle();
     const now = Date.now();
     for (const ex of this.executors.values()) {
       if (ex.parked || now - ex.lastSeen < EXECUTOR_STALE_MS) continue;
@@ -828,8 +830,6 @@ export class HandsHub {
           this.lastProof = undefined;
           this.owner = undefined;
           this.revisionScope = newId('scope');
-        } else if (this.unsure && input.running === false && input.handback !== 'taken_over') {
-          this.owner = undefined;
         }
         this.session = {
           state: input.state,
@@ -994,6 +994,17 @@ export class HandsHub {
     plan.quiet.unref?.();
   }
 
+  /** Asks the Mac about a run in doubt. It answers once that run is over, so an older report can never settle it. */
+  private settle(): void {
+    const { doubt } = this;
+    const ex = this.macExecutors()[0];
+    if (!doubt || !ex || this.settling) return;
+    this.settling = true;
+    this.send(ex, { id: newId('c'), kind: 'session', op: 'settle' }, COMMAND_TIMEOUT_MS)
+      .then(() => { if (this.doubt === doubt) this.owner = this.doubt = undefined; }, () => {})
+      .finally(() => { this.settling = false; });
+  }
+
   private macMissing(): string {
     return Date.now() - this.oldMacAt < 30_000
       ? 'The Foveo on this Mac is too old for Hands here. Update Foveo on the Mac. Pins and screenshots still work.'
@@ -1060,7 +1071,7 @@ export class HandsHub {
     if (this.active?.status === 'paused_by_user' || this.isSessionPausedByUser()) throw paused;
     this.admitCaller(who);
     if (this.active || this.endingSession) throw new HandsError(409, 'busy', 'A plan is still active. Wait for it to finish.');
-    if (this.owner && this.unsure && !this.macExecutors().length) throw new HandsError(503, 'no_executor', 'The Mac has not said its last run stopped. Try again once it is connected.');
+    if (this.owner && this.doubt && !this.macExecutors().length) throw new HandsError(503, 'no_executor', 'The Mac has not said its last run stopped. Try again once it is connected.');
     this.revisionScope = newId('scope');
     this.endingSession = true;
     try {
@@ -1521,7 +1532,7 @@ export class HandsHub {
       if (!ex?.connected) return this.finish(plan, 'error', 'executor_lost');
       before = this.owner;
       this.owner = plan.caller;
-      this.unsure = false;
+      this.doubt = undefined;
       this.setStatus(plan, 'running');
       this.emit('plan.started', { plan_id: plan.plan_id, plan_hash: plan.plan_hash, origin: plan.binding?.origin });
       const result = await this.send(ex, {
@@ -1564,7 +1575,7 @@ export class HandsHub {
       const code = error instanceof HandsError ? error.code : 'executor_error';
       // Refused by the Mac before any step, it is whose it was. Any other end leaves a doubt, which the Mac itself settles.
       const refused = error instanceof HandsError && code === 'executor_error' && plan.steps.every((step) => step.status === 'not_run');
-      if (this.owner === plan.caller) [this.owner, this.unsure] = [refused ? before : this.owner, !refused];
+      if (plan.caller && this.owner === plan.caller) [this.owner, this.doubt] = refused ? [before, undefined] : [this.owner, plan];
       this.finish(plan, plan.stopping === 'stop' ? 'stopped' : 'error', code);
     }
   }

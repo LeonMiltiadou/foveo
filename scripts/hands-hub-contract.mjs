@@ -187,6 +187,7 @@ class Loopback {
       this.release?.();
     } else if (cmd.kind === 'session') {
       this.sessions.push(cmd);
+      if (cmd.op === 'settle') await this.stillRuns;
       const refused = this.locked ? 'screen_locked' : cmd.hold === this.hold?.id ? null : 'not_held';
       if (cmd.op === 'resume' && !refused) this.hold = undefined;
       const result = cmd.op === 'resume' ? (refused ? { state: 'paused', refused } : { state: 'thinking' }) : cmd.op === 'end'
@@ -993,7 +994,7 @@ try {
       const refused = await api('GET', '/v1/hands/executor/poll?surface=mac&label=Pose', token);
       assert.deepEqual([refused.status, refused.body.error], [403, 'wrong_surface']);
       assert.match(refused.body.message, /Update Foveo on this Mac/);
-      const event = await api('POST', '/v1/hands/executor/event', token, { kind: 'session.state', state: 'thinking', running: false });
+      const event = await api('POST', '/v1/hands/executor/event', token, { kind: 'session.state', state: 'thinking' });
       assert.deepEqual([event.status, event.body.error], [409, 'not_polling']);
     }
     assert.equal(await macs(), 1);
@@ -1092,15 +1093,18 @@ try {
   assert.deepEqual([unsure.status, unsure.reason], ['stopped', 'stop_unconfirmed']);
   await refusedToOthers();
   mac.cutOff = false;
+  let over;
+  mac.stillRuns = new Promise((r) => { over = r; });
   mac.start();
-  await until(async () => await macs() === 1, 'the Mac is back');
+  await until(() => mac.sessions.some((c) => c.op === 'settle'), 'the hub asks the Mac');
+  // The run still goes on there. A late report from before it settles nothing.
+  await mac.post('event', { kind: 'session.state', state: 'thinking' });
   await refusedToOthers();
-  await mac.post('event', { kind: 'session.state', state: 'thinking', running: true });
-  await refusedToOthers();
-  await mac.post('event', { kind: 'session.state', state: 'paused', handback: 'taken_over', hold, running: false });
-  assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.session.caller.id, 'chat:1');
-  await mac.post('event', { kind: 'session.state', state: 'thinking', running: false });
-  assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.session.caller, undefined);
+  await mac.post('event', { kind: 'session.state', state: 'paused', handback: 'taken_over', hold });
+  over();
+  await until(async () => !(await api('GET', '/v1/hands/status', tokens.read)).body.session.caller, 'the Mac says it is over');
+  assert.equal((await api('POST', `/v1/hands/look?${others}`, tokens.run, {})).body.error, 'paused_by_user', 'the person still has it');
+  await mac.post('event', { kind: 'session.state', state: 'thinking' });
   mac.hold = new Promise((r) => { mac.release = r; });
   const theirs = await api('POST', `/v1/hands/plans?${others}`, tokens.run, wait('theirs'));
   await until(() => mac.runFor === 'Another', 'their run begins');
