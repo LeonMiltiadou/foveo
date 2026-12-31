@@ -930,6 +930,11 @@ export class HandsHub {
 
   // ---------- session ----------
 
+  /** Whether a plan is under way here. */
+  get busy(): boolean {
+    return this.active !== undefined;
+  }
+
   /** The person ended the session (the bar's End, or Hands turned off): stop, and hold new work for a while. */
   humanEnded(now = Date.now()): void {
     this.lastProof = undefined;

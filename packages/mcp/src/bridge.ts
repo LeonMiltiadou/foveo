@@ -244,6 +244,8 @@ export interface StartBridgeOptions {
   pairing?: PairingManager;
   targetsUrl?: string;
   targetsToken?: string;
+  /** Gives the port up to a daemon that asks for it, once the answer is sent. An agent's session has this, a daemon doesn't. */
+  stepAside?: () => void;
 }
 
 export function isExtensionOrigin(origin: string | undefined): boolean {
@@ -869,6 +871,17 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
         return;
       }
 
+      if (req.method === 'POST' && pathname === '/bridge/step-aside') {
+        const { stepAside } = options;
+        if (!stepAside || hands.busy) {
+          sendJson(res, 409, { ok: false, error: stepAside ? 'A Hands plan is running here' : 'This bridge is a daemon' }, origin);
+          return;
+        }
+        res.once('close', stepAside);
+        sendJson(res, 200, { ok: true }, origin);
+        return;
+      }
+
       if (req.method === 'POST' && pathname === '/pair/code') {
         const body = await readJsonBody(req) as { ttlMs?: number };
         if (!body || typeof body !== 'object' || Array.isArray(body) ||
@@ -1141,7 +1154,7 @@ async function requestPairing(
   host: string,
   port: number,
   token: string,
-  path: '/pair/create' | '/pair/code',
+  path: '/pair/create' | '/pair/code' | '/bridge/step-aside',
   body?: Record<string, unknown>,
 ) {
   // Never send the token to an unverified listener or follow a redirect with it.
@@ -1204,6 +1217,11 @@ export async function requestPairCodeFromRunningBridge(host: string, port: numbe
   return data?.code && /^[A-HJ-NP-Z2-9]{3}-[A-HJ-NP-Z2-9]{3}$/.test(data.code) ? data.code : null;
 }
 
+/** Asks an agent's session that holds the port to give it up. False from a daemon, a running plan or an older Foveo. */
+export async function askToStepAside(host: string, port: number, token: string): Promise<boolean> {
+  return (await requestPairing(host, port, token, '/bridge/step-aside')) !== null;
+}
+
 export async function startBridge(options: StartBridgeOptions): Promise<BridgeHandle> {
   const host = options.host || BRIDGE_HOST;
   const ctx = createBridgeServerContext(options);
@@ -1211,6 +1229,7 @@ export async function startBridge(options: StartBridgeOptions): Promise<BridgeHa
   return new Promise((resolve, reject) => {
     const onError = async (err: NodeJS.ErrnoException) => {
       if (err.code === 'EADDRINUSE') {
+        ctx.hands.close();
         const alreadyRunning = await probeExistingBridge(host, options.port, options.token);
         resolve({
           mode: alreadyRunning ? 'shared' : 'port-conflict',

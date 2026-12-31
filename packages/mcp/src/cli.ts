@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { probeExistingBridge, requestConnectLinkFromRunningBridge, requestPairCodeFromRunningBridge, requestPairNonceFromRunningBridge, startBridge, type BridgeHandle } from './bridge.js';
+import { askToStepAside, probeExistingBridge, requestConnectLinkFromRunningBridge, requestPairCodeFromRunningBridge, requestPairNonceFromRunningBridge, startBridge, type BridgeHandle } from './bridge.js';
 import {
   BRIDGE_HOST,
   DEFAULT_PORT,
@@ -273,7 +273,7 @@ async function runDaemon(options: {
   targetsToken?: string;
 }): Promise<void> {
   const store = new PinStore(options.baseDir);
-  const bridge = await startBridge({
+  const start = () => startBridge({
     store,
     token: options.token,
     port: options.port,
@@ -281,6 +281,14 @@ async function runDaemon(options: {
     targetsUrl: options.targetsUrl,
     targetsToken: options.targetsToken,
   });
+  let bridge = await start();
+  // An agent's session takes the port whenever no bridge answers, a daemon's restart included. It gives it back when asked,
+  // though another session may take it first and is asked in turn.
+  for (let asked = false, until = Date.now() + 10_000; bridge.mode !== 'owner' && Date.now() < until; bridge = await start()) {
+    if (bridge.mode === 'shared') asked = await askToStepAside(bridge.host, bridge.port, options.token);
+    if (!asked) break;
+    await new Promise((r) => setTimeout(r, 20));
+  }
 
   if (bridge.mode !== 'owner') {
     const reason =
@@ -604,6 +612,7 @@ async function main(): Promise<void> {
   const store = new PinStore(paths.baseDir);
   const clients = new Clients();
   const bridgeOptions = {
+    stepAside: () => void stepAside(),
     clients,
     publicUrl,
     store,
@@ -689,12 +698,24 @@ async function main(): Promise<void> {
     }
   };
 
-  if (currentBridge.mode === 'shared') {
+  const watchOwner = () => {
     failoverTimer = setInterval(() => {
       void tryPromoteToOwner();
     }, 1500);
     failoverTimer.unref?.();
-  }
+  };
+  if (currentBridge.mode === 'shared') watchOwner();
+
+  const stepAside = async (): Promise<void> => {
+    if (shuttingDown || currentBridge.mode !== 'owner') return;
+    const { port: heldPort, host, close } = currentBridge;
+    currentBridge = { mode: 'shared', port: heldPort, host, close: async () => {} };
+    // The next look at the port connects to whoever has it by then.
+    sharedFailed = true;
+    await close().catch(() => {});
+    process.stderr.write(`[foveo] Gave http://${host}:${heldPort} to a Foveo daemon\n`);
+    if (!shuttingDown) watchOwner();
+  };
 
   const handlePairDevice: PairDevice = async (pairArgs) => {
     if (currentBridge.pairing) {
