@@ -391,6 +391,8 @@ interface Plan {
   binding?: Binding;
   generation?: number;
   receivers?: string[];
+  /** The control each step found. A name can hold what the person typed, so only a preview's own reply says it, never an event or the log. */
+  found?: Array<Pick<PreviewStep, 'role' | 'name'>>;
   preview?: Array<{ route?: PreviewStep['route']; i: number; do: Step['do']; target?: unknown; resolved: 'now' | 'late'; tier: PreviewTier; missing?: boolean; opens?: boolean; app_approval?: string; path?: string[]; key?: string; reason?: string }>;
   verdict?: Verdict;
   askAll?: boolean;
@@ -1316,14 +1318,12 @@ export class HandsHub {
         ...(resolved?.route ? { route: resolved.route } : {}),
         ...(strict && (!result.background_only || resolved?.route !== permitted || !receivers[index])
           ? { tier: 'blocked' as const, reason: 'background_unavailable' } : { tier: resolved?.tier ?? 'unknown' }),
-        // What the executor found there: a ref alone says nothing to whoever judges the plan.
-        ...(resolved?.role ? { role: resolved.role } : {}),
-        ...(resolved?.name ? { name: resolved.name } : {}),
         ...(resolved?.app_approval ? { app_approval: resolved.app_approval } : {}),
         ...(resolved?.missing ? { missing: true } : {}),
         ...(resolved?.opens ? { opens: true } : {}),
       };
     });
+    plan.found = plan.input.steps.map((_, index) => ({ role: byIndex.get(index + 1)?.role, name: byIndex.get(index + 1)?.name }));
     plan.plan_hash = sha256(canonicalJson({
       protocol: HANDS_PROTOCOL,
       binding: result.binding,
@@ -1371,7 +1371,8 @@ export class HandsHub {
       plan_hash: plan.plan_hash,
       expires_in_ms: HANDS_RULES.limits.previewTtlMs,
       binding: plan.binding,
-      steps: plan.preview,
+      // A ref alone says nothing to whoever judges the plan. A plan the policy blocks gets no more than its look would.
+      steps: plan.verdict === 'blocked' ? plan.preview : plan.preview?.map((step, index) => ({ ...step, ...plan.found?.[index] })),
       verdict,
       missing_steps,
     };

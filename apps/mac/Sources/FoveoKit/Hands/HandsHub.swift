@@ -251,6 +251,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         var generation: Int?
         var receivers: [String]?
         var preview: [JSONObject]?
+        /// The control each step found. A name can hold what the person typed, so only a preview's own reply says it, never an event or the log.
+        var found: [JSONObject] = []
         var verdict: String?
         var askAll = false
         var steps: [JSONObject]
@@ -1258,13 +1260,12 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                         entry["tier"] = "blocked"
                         entry["reason"] = "background_unavailable"
                     }
-                    // What the executor found there: a ref alone says nothing to whoever judges the plan.
-                    for field in ["role", "name"] { entry[field] = resolved?[field] }
                     if let why = resolved?["app_approval"] { entry["app_approval"] = why }
                     if resolved?["missing"] as? Bool == true { entry["missing"] = true }
                     if resolved?["opens"] as? Bool == true { entry["opens"] = true }
                     return entry
                 }
+                plan.found = plan.inputSteps.indices.map { index in (byIndex[index + 1] ?? [:]).filter { ["role", "name"].contains($0.key) } }
                 let fingerprints: [JSONObject] = plan.inputSteps.indices.map { index in
                     let resolved = byIndex[index + 1]
                     var fingerprint: JSONObject = ["i": index + 1, "resolved": resolved?["resolved"] ?? "late",
@@ -1323,8 +1324,12 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
 
     private func previewBody(_ plan: Plan) -> JSONObject {
         let shown = HandsRules.previewVerdict(plan.verdict, steps: plan.preview ?? [])
+        // A ref alone says nothing to whoever judges the plan. A plan the policy blocks gets no more than its look would.
+        let steps = (plan.preview ?? []).enumerated().map { index, step in
+            plan.verdict == "blocked" || !plan.found.indices.contains(index) ? step : step.merging(plan.found[index]) { own, _ in own }
+        }
         return ["plan_id": plan.planId, "plan_hash": plan.planHash ?? NSNull(), "expires_in_ms": HandsRules.limit("previewTtlMs"),
-                "binding": plan.binding ?? NSNull(), "steps": plan.preview ?? [], "verdict": shown.verdict ?? NSNull(), "missing_steps": shown.missing]
+                "binding": plan.binding ?? NSNull(), "steps": steps, "verdict": shown.verdict ?? NSNull(), "missing_steps": shown.missing]
     }
 
     private func respond(_ plan: Plan) -> (Int, JSONObject) {
