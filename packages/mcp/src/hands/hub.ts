@@ -391,6 +391,8 @@ interface Plan {
   binding?: Binding;
   generation?: number;
   receivers?: string[];
+  /** The control each step found. A name can hold what the person typed, so only a preview's own reply says it, never an event or the log. */
+  found?: Array<Pick<PreviewStep, 'role' | 'name'>>;
   preview?: Array<{ route?: PreviewStep['route']; i: number; do: Step['do']; target?: unknown; resolved: 'now' | 'late'; tier: PreviewTier; missing?: boolean; opens?: boolean; app_approval?: string; path?: string[]; key?: string; reason?: string }>;
   verdict?: Verdict;
   askAll?: boolean;
@@ -488,6 +490,8 @@ export class HandsHub {
     opened_windows?: unknown[];
     secure_input?: Record<string, unknown>;
   };
+  /** When the person last took the Mac over. It outlives their Resume, so a caller can tell its last look is from before. */
+  private lastTakeoverAt?: string;
   /** Until when the person's End holds new work back (epoch ms). */
   private cooldownUntil = 0;
   private lastEnabled?: boolean;
@@ -830,6 +834,7 @@ export class HandsHub {
       // The session and its hold are the Mac's: another executor cannot give the Mac back.
       if (ex.surface !== 'mac') throw new HandsError(403, 'not_the_mac', 'Only the Mac reports its session.');
       if (input.person_busy) this.personBusyUntil = Date.now() + 2000;
+      if (input.handback === 'taken_over') this.lastTakeoverAt = new Date().toISOString();
       if (input.state) {
         const ends = input.state === 'ended' || input.state === 'off';
         if (this.doubt) this.doubt.ends = ends;
@@ -899,6 +904,9 @@ export class HandsHub {
     if (input.kind === 'step.started' && plan.status === 'waiting' && !plan.stopping) this.setStatus(plan, 'running');
     if (input.kind === 'step.started' && input.step) plan.steps[input.step - 1] = { i: input.step, status: 'unknown' };
     if (input.kind === 'step.finished' && input.step && input.status) {
+      // The Mac lists its windows only between commands, so one a step just opened counts from here.
+      const opened = input.target;
+      if (opened?.startsWith('window:') && !ex.targets.some((t) => t.id === opened)) ex.targets.push({ id: opened, surface: 'mac' });
       plan.steps[input.step - 1] = {
         i: input.step, status: input.status, ...(input.effect ? { effect: input.effect } : {}), ...(input.ms !== undefined ? { ms: input.ms } : {}),
         ...(input.target ? { target: input.target } : {}),
@@ -1197,6 +1205,7 @@ export class HandsHub {
       session: {
         ...(this.macExecutors().length ? this.session ?? { state: 'off' } : { state: 'off' }),
         ...(this.callerNow() ? { caller: this.callerNow() } : {}),
+        ...(this.lastTakeoverAt ? { last_takeover_at: this.lastTakeoverAt } : {}),
         ...(this.cooldownLeft() > 0 ? { ended_by_person: true, retry_after_ms: this.cooldownLeft() } : {}),
       },
       policy: {
@@ -1314,6 +1323,7 @@ export class HandsHub {
         ...(resolved?.opens ? { opens: true } : {}),
       };
     });
+    plan.found = plan.input.steps.map((_, index) => ({ role: byIndex.get(index + 1)?.role, name: byIndex.get(index + 1)?.name }));
     plan.plan_hash = sha256(canonicalJson({
       protocol: HANDS_PROTOCOL,
       binding: result.binding,
@@ -1361,7 +1371,8 @@ export class HandsHub {
       plan_hash: plan.plan_hash,
       expires_in_ms: HANDS_RULES.limits.previewTtlMs,
       binding: plan.binding,
-      steps: plan.preview,
+      // A ref alone says nothing to whoever judges the plan. A plan the policy blocks gets no more than its look would.
+      steps: plan.verdict === 'blocked' ? plan.preview : plan.preview?.map((step, index) => ({ ...step, ...plan.found?.[index] })),
       verdict,
       missing_steps,
     };

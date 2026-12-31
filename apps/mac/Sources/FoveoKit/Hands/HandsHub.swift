@@ -31,6 +31,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
     /// What the Mac's session bar last said, from its session.state events.
     private var endingSession = false
     private var session: JSONObject?
+    /// When the person last took the Mac over. It outlives their Resume, so a caller can tell its last look is from before.
+    private var lastTakeoverAt: String?
     /// Until when the person's End holds new work back.
     private var cooldownUntil = Date.distantPast
     private var lastEnabled: Bool?
@@ -249,6 +251,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         var generation: Int?
         var receivers: [String]?
         var preview: [JSONObject]?
+        /// The control each step found. A name can hold what the person typed, so only a preview's own reply says it, never an event or the log.
+        var found: [JSONObject] = []
         var verdict: String?
         var askAll = false
         var steps: [JSONObject]
@@ -636,6 +640,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         if kind == "session.state" {
             // The session and its hold are the Mac's: another executor cannot give the Mac back.
             guard ex.surface == "mac" else { throw HandsError(403, "not_the_mac", "Only the Mac reports its session.") }
+            if input.string("handback") == "taken_over" { lastTakeoverAt = HandsClock.now() }
             if let state = input["state"] as? String {
                 let ends = state == "ended" || state == "off"
                 doubt?.ends = ends
@@ -706,6 +711,10 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             plan.steps[step - 1] = ["i": step, "status": "unknown"]
         }
         if kind == "step.finished", let step = input["step"] as? Int, step >= 1, step <= plan.steps.count, let status = input["status"] {
+            // The Mac lists its windows only between commands, so one a step just opened counts from here.
+            if let opened = input["target"] as? String, opened.hasPrefix("window:"), !ex.targets.contains(where: { $0.string("id") == opened }) {
+                ex.targets.append(["id": opened, "surface": "mac"])
+            }
             var entry: JSONObject = ["i": step, "status": status]
             if let effect = input["effect"] { entry["effect"] = effect }
             if let ms = input["ms"] { entry["ms"] = ms }
@@ -1103,6 +1112,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             else { out.removeValue(forKey: "secure_input") }
         }
         if let caller = callerNow { out["caller"] = caller.json }
+        if let lastTakeoverAt { out["last_takeover_at"] = lastTakeoverAt }
         let left = cooldownLeftMs()
         if left > 0 {
             out["ended_by_person"] = true
@@ -1255,6 +1265,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                     if resolved?["opens"] as? Bool == true { entry["opens"] = true }
                     return entry
                 }
+                plan.found = plan.inputSteps.indices.map { index in (byIndex[index + 1] ?? [:]).filter { ["role", "name"].contains($0.key) } }
                 let fingerprints: [JSONObject] = plan.inputSteps.indices.map { index in
                     let resolved = byIndex[index + 1]
                     var fingerprint: JSONObject = ["i": index + 1, "resolved": resolved?["resolved"] ?? "late",
@@ -1313,8 +1324,12 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
 
     private func previewBody(_ plan: Plan) -> JSONObject {
         let shown = HandsRules.previewVerdict(plan.verdict, steps: plan.preview ?? [])
+        // A ref alone says nothing to whoever judges the plan. A plan the policy blocks gets no more than its look would.
+        let steps = (plan.preview ?? []).enumerated().map { index, step in
+            plan.verdict == "blocked" || !plan.found.indices.contains(index) ? step : step.merging(plan.found[index]) { own, _ in own }
+        }
         return ["plan_id": plan.planId, "plan_hash": plan.planHash ?? NSNull(), "expires_in_ms": HandsRules.limit("previewTtlMs"),
-                "binding": plan.binding ?? NSNull(), "steps": plan.preview ?? [], "verdict": shown.verdict ?? NSNull(), "missing_steps": shown.missing]
+                "binding": plan.binding ?? NSNull(), "steps": steps, "verdict": shown.verdict ?? NSNull(), "missing_steps": shown.missing]
     }
 
     private func respond(_ plan: Plan) -> (Int, JSONObject) {
