@@ -206,7 +206,8 @@ struct HandsHoldTests {
         let gate = executor.gate
         gate.handsOver = true
         gate.begin()
-        let read: JSONObject = ["status": "done", "context": "their window", "image": "picture", "image_meta": [:] as JSONObject]
+        let read: JSONObject = ["status": "done", "context": "their window", "image": "picture", "image_meta": [:] as JSONObject,
+                                "steps": [["i": 1, "status": "ok", "near": "their button", "hit": ["name": "theirs"]] as JSONObject]]
         #expect(executor.withoutTheirs(read).string("context") == "their window")
         #expect(throws: Never.self) { try executor.whileFree { read } }
         // Taken and given back while a look was reading.
@@ -221,6 +222,12 @@ struct HandsHoldTests {
         let kept = executor.withoutTheirs(read)
         #expect(kept.string("status") == "done" && !kept.string("context").contains("their window"))
         #expect(kept["image"] == nil && kept["image_meta"] == nil)
+        for reason in ["", "taken_over"] {
+            var stopped = read
+            stopped["reason"] = reason
+            let step = try #require((executor.withoutTheirs(stopped)["steps"] as? [JSONObject])?.first)
+            #expect(step.keys.sorted() == ["i", "status"], "\(reason)")
+        }
         // A password's own explanation holds nothing of theirs.
         #expect(executor.withoutTheirs(["reason": "secure_field", "context": "why"]).string("context") == "why")
     }
@@ -287,6 +294,15 @@ struct HandsHoldTests {
         rig.executor.stateLock.withLock { rig.executor.current = nil }
         #expect(rig.executor.gate.current == .taken)
         #expect(try await rig.resume(next.string("id")).status == 200)
+    }
+
+    @Test func chromeWindowsAreOrdinaryWithDriverOnly() async throws {
+        let rig = try await Rig()
+        defer { rig.hub.stop() }
+        rig.executor.setChromeHands { true }
+        #expect(!rig.executor.chromeHands)
+        try rig.hub.policy(["clients": "mcp"])
+        #expect(rig.executor.chromeHands)
     }
 
     @Test(.timeLimit(.minutes(1))) func aFirstPlanWithNobodyThereLeavesTheMacTheirs() async throws {

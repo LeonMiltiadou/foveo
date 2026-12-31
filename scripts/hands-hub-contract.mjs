@@ -957,7 +957,8 @@ try {
   const inBrowser = await api('POST', '/v1/hands/plans', tokens.run, notePlan('browser-as-they-touch', { target: 'tab:7' }));
   await until(async () => (await api('GET', `/v1/hands/plans/${inBrowser.body.plan_id}`, tokens.read)).body.status === 'running', 'browser plan running');
   await mac.post('event', { kind: 'session.state', state: 'paused', handback: 'taken_over', hold, started_at: started });
-  await until(async () => (await api('GET', `/v1/hands/plans/${inBrowser.body.plan_id}`, tokens.read)).body.status === 'stopped', 'their takeover stops the browser plan');
+  const taken = await until(async () => { const b = (await api('GET', `/v1/hands/plans/${inBrowser.body.plan_id}`, tokens.read)).body; return ['running', 'stopping'].includes(b.status) ? null : b; }, 'their takeover stops the browser plan');
+  assert.deepEqual([taken.status, taken.reason], ['stopped_by_user', 'taken_over']);
   loopback.hold = null;
   assert.deepEqual((await api('GET', '/v1/hands/status', tokens.read)).body.session.hold, hold);
   assert.equal((await loopback.post('event', { kind: 'session.state', state: 'thinking' })).status, 403);

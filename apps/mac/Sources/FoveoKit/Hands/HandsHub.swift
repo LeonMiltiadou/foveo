@@ -1362,7 +1362,10 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         }
     }
 
-    private func finish(_ plan: Plan, _ status: String, _ reason: String? = nil) {
+    private func finish(_ plan: Plan, _ ended: String, _ why: String? = nil) {
+        // Their takeover stopped it, not the agent.
+        let theirs = ended == "stopped" && why == "stopped" && session?.string("handback") == "taken_over"
+        let (status, reason) = theirs ? ("stopped_by_user", "taken_over") : (ended, why)
         // A finished plan's open decisions can no longer be answered.
         for decision in decisions.values where decision.planId == plan.planId && !decision.done {
             decision.resolve?("deny", "plan_finished")

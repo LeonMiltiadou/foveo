@@ -1379,6 +1379,8 @@ export class HandsHub {
   }
 
   private finish(plan: Plan, status: PlanStatus, reason?: string): void {
+    // Their takeover stopped it, not the agent.
+    if (status === 'stopped' && reason === 'stopped' && this.session?.handback === 'taken_over') [status, reason] = ['stopped_by_user', 'taken_over'];
     // A finished plan's open decisions can no longer be answered.
     for (const decision of this.decisions.values()) {
       if (decision.plan_id === plan.plan_id && !decision.done) decision.resolve({ decision: 'deny', reason: 'plan_finished' });

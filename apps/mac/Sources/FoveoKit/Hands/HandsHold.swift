@@ -46,9 +46,11 @@ extension HandsMacExecutor {
 
     /// A plan's answer, without what was read back from the Mac as they took it over. What it did still stands.
     func withoutTheirs(_ reply: JSONObject) -> JSONObject {
-        guard gate.handsOver, gate.current == .taken,
-              !["taken_over", "secure_field", "secure_input"].contains(reply.string("reason")) else { return reply }
+        guard gate.handsOver, gate.current == .taken else { return reply }
         var out = reply
+        // Names of controls read near a missing or pressed one.
+        out["steps"] = (reply["steps"] as? [JSONObject])?.map { step in step.filter { !["near", "hit"].contains($0.key) } }
+        guard !["taken_over", "secure_field", "secure_input"].contains(reply.string("reason")) else { return out }
         out["context"] = Self.reasonText["taken_over"]
         out["image"] = nil
         out["image_meta"] = nil
