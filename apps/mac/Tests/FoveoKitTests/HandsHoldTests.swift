@@ -363,38 +363,99 @@ struct HandsHoldTests {
         #expect(try await rig.plan("resumed").body.string("status") == "done")
     }
 
-    @Test(.timeLimit(.minutes(1))) func allowAfterUsingTheMacRunsTheFirstPlanOnceAndThenWatches() async throws {
-        let rig = try await Rig()
-        defer { rig.hub.stop() }
-        try rig.hub.policy(["approval": "external", "decide_on": "every_plan"])
-        let opens = HandsAtomic(0)
-        let app = HandsApps.Found(url: URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app"), bundle: "com.apple.finder", name: "Finder")
-        rig.executor.opener = HandsOpener(find: { _ in app }, app: { _ in opens.value += 1; return .success([99999]) }, url: { _ in .failure(.init(code: "live_input_off")) },
-                                          reopen: { _ in .failure(.init(code: "live_input_off")) }, running: { _ in true })
-        // A decider listening, as a wrapper with its own Allow would.
-        let decide = try rig.hub.hands.tokens.create(scopes: ["hands:decide"], ttlMs: 60_000, label: "decider").string("token")
-        var stream = URLRequest(url: try #require(URL(string: "v1/hands/events", relativeTo: rig.hub.inbox.url)), timeoutInterval: 60)
-        stream.setValue("Bearer " + decide, forHTTPHeaderField: "Authorization")
-        let (events, _) = try await BridgeClient.session.bytes(for: stream)
-        let listening = Task { for try await _ in events {} }
-        defer { listening.cancel() }
+    /// A decider listening, as a wrapper with its own Allow would, and one app a plan can open.
+    private struct Asking {
+        let rig: Rig
+        let decide: String
+        let opens: HandsAtomic
+        let listening: Task<Void, any Error>
 
-        let waiting = try await rig.post("plans?wait=1", ["intent": "Open", "target": "mac", "request_id": "allowed", "finish": "none",
-                                                          "steps": [["do": "open", "app": "Finder"]]]).body
-        #expect(waiting.string("status") == "waiting", "\(waiting)")
-        // They use the Mac to press Allow. Nothing has moved yet, so that takes nothing over.
-        rig.executor.gate.observe(type: .leftMouseDown, event: click())
-        #expect(rig.executor.gate.current == .idle && opens.value == 0)
-        let answer: JSONObject = ["decision": "allow", "plan_hash": waiting.string("plan_hash")]
-        let path = "decisions/" + waiting.string("decision_id")
-        #expect(try await rig.post(path, answer, scopes: [.handsDecide]).status == 200)
-        try await until("watching") { rig.executor.gate.current == .watching }
-        #expect(opens.value == 1)
-        #expect(try await rig.post(path, answer, scopes: [.handsDecide]).status == 409)
-        #expect(opens.value == 1)
-        // From that first move on, a touch counts.
-        rig.executor.gate.observe(type: .leftMouseDown, event: click())
-        #expect(try await rig.hold().string("reason") == "click")
+        @MainActor init(_ rig: Rig) async throws {
+            let opens = HandsAtomic(0)
+            try rig.hub.policy(["approval": "external", "decide_on": "every_plan"])
+            let app = HandsApps.Found(url: URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app"), bundle: "com.apple.finder", name: "Finder")
+            rig.executor.opener = HandsOpener(find: { _ in app }, app: { _ in opens.value += 1; return .success([99999]) },
+                                              url: { _ in .failure(.init(code: "live_input_off")) },
+                                              reopen: { _ in .failure(.init(code: "live_input_off")) }, running: { _ in true })
+            let decide = try rig.hub.hands.tokens.create(scopes: ["hands:decide"], ttlMs: 60_000, label: "decider").string("token")
+            var stream = URLRequest(url: try #require(URL(string: "v1/hands/events", relativeTo: rig.hub.inbox.url)), timeoutInterval: 60)
+            stream.setValue("Bearer " + decide, forHTTPHeaderField: "Authorization")
+            let (events, _) = try await BridgeClient.session.bytes(for: stream)
+            (self.rig, self.decide, self.opens) = (rig, decide, opens)
+            listening = Task { for try await _ in events {} }
+        }
+
+        /// A plan waiting for their Allow.
+        func plan(_ id: String) async throws -> JSONObject {
+            let waiting = try await rig.post("plans?wait=1", ["intent": "Open", "target": "mac", "request_id": id, "finish": "none",
+                                                              "steps": [["do": "open", "app": "Finder"]]]).body
+            #expect(waiting.string("status") == "waiting", "\(waiting)")
+            return waiting
+        }
+
+        func allow(_ waiting: JSONObject) async throws -> Int {
+            try await rig.post("decisions/" + waiting.string("decision_id"), ["decision": "allow", "plan_hash": waiting.string("plan_hash")],
+                               scopes: [.handsDecide]).status
+        }
+
+        /// How a plan ended.
+        func end(_ waiting: JSONObject) async throws -> JSONObject {
+            for _ in 0..<400 {
+                let plan = try await rig.hub.inbox.call("v1/hands/plans/" + waiting.string("plan_id"))
+                if !["waiting", "running", "stopping"].contains(plan.string("status")) { return plan }
+                try await Task.sleep(for: .milliseconds(15))
+            }
+            Issue.record("the plan never ended")
+            return [:]
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func allowOnAFreeMacRunsTheFirstPlanOnceAndThenWatches() async throws {
+        // They clicked their way to Allow, or unlocked the Mac first. Nothing had moved, so Allow is their go-ahead.
+        for locked in [false, true] {
+            let rig = try await Rig()
+            defer { rig.hub.stop() }
+            let asking = try await Asking(rig)
+            defer { asking.listening.cancel() }
+            rig.screen.on = locked
+            let first = try await asking.plan("first")
+            rig.screen.on = false
+            rig.executor.gate.observe(type: .leftMouseDown, event: click())
+            #expect(rig.executor.gate.current == .idle && asking.opens.value == 0)
+            #expect(try await asking.allow(first) == 200)
+            _ = try await asking.end(first)
+            #expect(try await asking.allow(first) == 409)
+            #expect(asking.opens.value == 1, "locked \(locked)")
+            // Once it has moved, a lock makes the Mac theirs, and Allow never takes it back.
+            let second = try await asking.plan("second")
+            rig.executor.gate.take(.lock)
+            #expect(try await rig.hold().string("reason") == "lock")
+            let ended = try await asking.end(second)
+            #expect(ended.string("status") == "stopped_by_user" && ended.string("reason") == "taken_over", "\(ended)")
+            #expect(try await asking.allow(second) == 409)
+            #expect(asking.opens.value == 1 && rig.executor.gate.current == .taken)
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func allowWhileNobodyIsThereOrOnAPasswordRunsNothingAndSaysWhy() async throws {
+        for (why, reason) in [("lock", "screen_locked"), ("sleep", "screen_locked"), ("password", "secure_input")] {
+            let rig = try await Rig()
+            defer { rig.hub.stop() }
+            let asking = try await Asking(rig)
+            defer { asking.listening.cancel() }
+            let secure = Lock()
+            rig.executor.secureInputProvider = { (secure.on, nil) }
+            let first = try await asking.plan("first")
+            rig.screen.on = why == "lock"
+            rig.executor.asleep.value = why == "sleep" ? 1 : 0
+            secure.on = why == "password"
+            #expect(try await asking.allow(first) == 200)
+            let ended = try await asking.end(first)
+            #expect(ended.string("status") == "denied" && ended.string("reason") == reason, "\(ended)")
+            #expect(!ended.string("context").isEmpty)
+            #expect(asking.opens.value == 0)
+            #expect(try await rig.hold().string("reason") == why)
+        }
     }
 
     @Test(.timeLimit(.minutes(1))) func aPasswordFieldFoundBeforeTheRunHandsTheMacOver() async throws {
@@ -418,11 +479,10 @@ struct HandsHoldTests {
         let rig = try await Rig()
         defer { rig.hub.stop() }
         let secure = Lock()
-        secure.on = true
         rig.executor.secureInputProvider = { (secure.on, nil) }
-        // Finder always runs, so the shortcut after it reaches the password check. It is never sent.
+        // A password box is there once Finder opens. The shortcut after it reaches the password check and is never sent.
         let app = HandsApps.Found(url: URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app"), bundle: "com.apple.finder", name: "Finder")
-        rig.executor.opener = HandsOpener(find: { _ in app }, app: { _ in .success([99999]) }, url: { _ in .failure(.init(code: "live_input_off")) },
+        rig.executor.opener = HandsOpener(find: { _ in app }, app: { _ in secure.on = true; return .success([99999]) }, url: { _ in .failure(.init(code: "live_input_off")) },
                                           reopen: { _ in .failure(.init(code: "live_input_off")) }, running: { _ in true })
         let plan: JSONObject = ["intent": "Open", "target": "mac", "request_id": "open", "finish": "none",
                                 "steps": [["do": "open", "app": "Finder"], ["do": "key", "key": "Meta+n"]]]

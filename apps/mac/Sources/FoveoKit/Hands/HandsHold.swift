@@ -57,9 +57,13 @@ extension HandsMacExecutor {
         return out
     }
 
-    /// Why nobody could stop a plan now, or nil.
-    func nobodyThere() -> HandsGate.Reason? {
-        !canWatch() ? .unwatched : asleep.value == 1 ? .sleep : screenLocked() ? .lock : nil
+    /// Why a plan may not start now, or nil: nobody could stop it, or they are typing a password.
+    func notNow() -> (reason: String, why: HandsGate.Reason)? {
+        if !canWatch() { return ("takeover_unavailable", .unwatched) }
+        if asleep.value == 1 { return ("screen_locked", .sleep) }
+        if screenLocked() { return ("screen_locked", .lock) }
+        if isSecureInputActive { return ("secure_input", .password) }
+        return nil
     }
 
     func takenOver(_ why: HandsGate.Reason) {
