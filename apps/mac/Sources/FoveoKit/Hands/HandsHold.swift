@@ -2,10 +2,8 @@ import AppKit
 
 /// The person has the Mac (`HandsGate.handsOver`). Saved, so a restart of Foveo never hands it back by itself:
 /// only their Resume, or the end of the session, clears it.
-struct HandsHold: Codable, Equatable {
-    var id = HandsHub.newId("h")
-    var reason: String
-    var at = HandsClock.now()
+extension HandsHold {
+    init(reason: String) { self.init(id: HandsHub.newId("h"), reason: reason, at: HandsClock.now()) }
 
     var json: JSONObject { ["id": id, "reason": reason, "at": at] }
 

@@ -195,7 +195,7 @@ struct HandsHoldTests {
     }
 
     @Test(.timeLimit(.minutes(1))) func aRestartKeepsTheMacTheirs() async throws {
-        for saved in [try JSONEncoder().encode(HandsHold(id: "h_saved", reason: "click")), Data("{".utf8)] {
+        for saved in [try JSONEncoder().encode(HandsHold(id: "h_saved", reason: "click", at: HandsClock.now())), Data("{".utf8)] {
             let rig = try await Rig()
             defer { rig.hub.stop() }
             try PrivateFile.write(saved, to: rig.file)
