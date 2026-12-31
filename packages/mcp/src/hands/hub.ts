@@ -493,8 +493,11 @@ export class HandsHub {
   private agent?: string;
   /** With driver-only: whose the Mac is, from its first move until the session ends. */
   private owner?: Caller;
-  /** The owner's last run, when it ended without the Mac's word. It stays theirs until the Mac says nothing is left of it. */
-  private doubt?: Plan;
+  /**
+   * The owner's run, until the Mac's word on that very run: it stays theirs until then, whatever a late report says.
+   * `ends` when its session was reported over meanwhile.
+   */
+  private doubt?: { plan: Plan; ends?: boolean };
   private settling = false;
   /** When a Foveo for Mac from before tokens were made for one surface last tried to connect. */
   private oldMacAt = 0;
@@ -826,9 +829,11 @@ export class HandsHub {
       if (ex.surface !== 'mac') throw new HandsError(403, 'not_the_mac', 'Only the Mac reports its session.');
       if (input.person_busy) this.personBusyUntil = Date.now() + 2000;
       if (input.state) {
-        if (input.state === 'ended' || input.state === 'off') {
+        const ends = input.state === 'ended' || input.state === 'off';
+        if (this.doubt) this.doubt.ends = ends;
+        if (ends) {
           this.lastProof = undefined;
-          this.owner = undefined;
+          if (!this.doubt) this.owner = undefined;
           this.revisionScope = newId('scope');
         }
         this.session = {
@@ -939,7 +944,7 @@ export class HandsHub {
     this.lastEnabled = false;
     // The Mac may be gone before it can say its session ended.
     this.session = undefined;
-    this.owner = undefined;
+    this.owner = this.doubt = undefined;
     this.humanEnded();
   }
 
@@ -994,14 +999,21 @@ export class HandsHub {
     plan.quiet.unref?.();
   }
 
-  /** Asks the Mac about a run in doubt. It answers once that run is over, so an older report can never settle it. */
+  /** The Mac's word on a run: from here it is `owner`'s, or nobody's once its session is over. */
+  private settled(plan: Plan, owner?: Caller): void {
+    if (this.doubt?.plan !== plan) return;
+    this.owner = this.doubt.ends ? undefined : owner;
+    this.doubt = undefined;
+  }
+
+  /** Asks the Mac about a run that ended without its word. It answers once that run is over. */
   private settle(): void {
-    const { doubt } = this;
+    const plan = this.doubt?.plan;
     const ex = this.macExecutors()[0];
-    if (!doubt || !ex || this.settling) return;
+    if (!plan || plan === this.active || !ex || this.settling) return;
     this.settling = true;
     this.send(ex, { id: newId('c'), kind: 'session', op: 'settle' }, COMMAND_TIMEOUT_MS)
-      .then(() => { if (this.doubt === doubt) this.owner = this.doubt = undefined; }, () => {})
+      .then(() => this.settled(plan), () => {})
       .finally(() => { this.settling = false; });
   }
 
@@ -1071,7 +1083,7 @@ export class HandsHub {
     if (this.active?.status === 'paused_by_user' || this.isSessionPausedByUser()) throw paused;
     this.admitCaller(who);
     if (this.active || this.endingSession) throw new HandsError(409, 'busy', 'A plan is still active. Wait for it to finish.');
-    if (this.owner && this.doubt && !this.macExecutors().length) throw new HandsError(503, 'no_executor', 'The Mac has not said its last run stopped. Try again once it is connected.');
+    if (this.doubt && !this.macExecutors().length) throw new HandsError(503, 'no_executor', 'The Mac has not said its last run stopped. Try again once it is connected.');
     this.revisionScope = newId('scope');
     this.endingSession = true;
     try {
@@ -1083,7 +1095,7 @@ export class HandsHub {
       }
       this.lastProof = undefined;
       this.session = { state: 'off' };
-      this.owner = undefined;
+      this.owner = this.doubt = undefined;
       this.emit('session.state', { state: 'ended', by: 'agent' });
       return { ok: true, session };
     } finally {
@@ -1532,7 +1544,7 @@ export class HandsHub {
       if (!ex?.connected) return this.finish(plan, 'error', 'executor_lost');
       before = this.owner;
       this.owner = plan.caller;
-      this.doubt = undefined;
+      this.doubt = plan.caller && { plan };
       this.setStatus(plan, 'running');
       this.emit('plan.started', { plan_id: plan.plan_id, plan_hash: plan.plan_hash, origin: plan.binding?.origin });
       const result = await this.send(ex, {
@@ -1541,6 +1553,7 @@ export class HandsHub {
         ...(plan.receivers ? { receivers: plan.receivers, run_deadline_ms: Date.now() + RUN_TIMEOUT_MS } : {}),
         approval: policy.approval, trust_mode: policy.trust_mode, ask, ...(plan.binding ? { binding: plan.binding } : {}), ...this.agentField(ex),
       }, RUN_TIMEOUT_MS) as z.output<typeof RunResultSchema>;
+      this.settled(plan, plan.caller);
       for (const step of result.steps) {
         const stepNote = sanitizeUserNote(step.user_note);
         plan.steps[step.i - 1] = stepNote ? { ...step, user_note: stepNote } : step;
@@ -1573,9 +1586,10 @@ export class HandsHub {
     } catch (error) {
       // A restart or a lost executor kills the plan. A step already started stays unknown, never replayed.
       const code = error instanceof HandsError ? error.code : 'executor_error';
-      // Refused by the Mac before any step, it is whose it was. Any other end leaves a doubt, which the Mac itself settles.
-      const refused = error instanceof HandsError && code === 'executor_error' && plan.steps.every((step) => step.status === 'not_run');
-      if (plan.caller && this.owner === plan.caller) [this.owner, this.doubt] = refused ? [before, undefined] : [this.owner, plan];
+      // Refused by the Mac before any step, it is whose it was. Without the Mac's word the doubt stays.
+      if (error instanceof HandsError && code === 'executor_error') {
+        this.settled(plan, plan.steps.every((step) => step.status === 'not_run') ? before : plan.caller);
+      }
       this.finish(plan, plan.stopping === 'stop' ? 'stopped' : 'error', code);
     }
   }

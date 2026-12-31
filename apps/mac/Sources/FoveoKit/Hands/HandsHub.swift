@@ -38,8 +38,9 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
     private var agent: String?
     /// With driver-only: whose the Mac is, from its first move until the session ends.
     private var owner: Caller?
-    /// The owner's last run, when it ended without the Mac's word. It stays theirs until the Mac says nothing is left of it.
-    private var doubt: Plan?
+    /// The owner's run, until the Mac's word on that very run: it stays theirs until then, whatever a late report says.
+    /// `ends` when its session was reported over meanwhile.
+    private var doubt: (plan: Plan, ends: Bool)?
     private var settling = false
 
     /// After the person ends a session in the bar (or turns Hands off), new work waits this long for them.
@@ -634,9 +635,11 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             // The session and its hold are the Mac's: another executor cannot give the Mac back.
             guard ex.surface == "mac" else { throw HandsError(403, "not_the_mac", "Only the Mac reports its session.") }
             if let state = input["state"] as? String {
-                if state == "ended" || state == "off" {
+                let ends = state == "ended" || state == "off"
+                doubt?.ends = ends
+                if ends {
                     lastProof = nil
-                    owner = nil
+                    if doubt == nil { owner = nil }
                     revisionScope = UUID().uuidString
                 }
                 var now: JSONObject = ["state": state]
@@ -758,7 +761,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         lastEnabled = false
         // The Mac may be gone before it can say its session ended.
         session = nil
-        owner = nil
+        (owner, doubt) = (nil, nil)
         humanEnded()
     }
 
@@ -812,14 +815,21 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         }
     }
 
-    /// Asks the Mac about a run in doubt. It answers once that run is over, so an older report can never settle it.
+    /// The Mac's word on a run: from here it is `next`'s, or nobody's once its session is over.
+    private func settled(_ plan: Plan, _ next: Caller? = nil) {
+        guard let doubt, doubt.plan === plan else { return }
+        owner = doubt.ends ? nil : next
+        self.doubt = nil
+    }
+
+    /// Asks the Mac about a run that ended without its word. It answers once that run is over.
     private func settle() {
-        guard let doubt, let ex = macExecutors.first, !settling else { return }
+        guard let plan = doubt?.plan, plan !== active, let ex = macExecutors.first, !settling else { return }
         settling = true
         send(ex, ["id": Self.newId("c"), "kind": "session", "op": "settle"], timeoutMs: commandTimeoutMs) { [weak self] result in
             guard let self else { return }
             self.settling = false
-            if case .success = result, self.doubt === doubt { (self.owner, self.doubt) = (nil, nil) }
+            if case .success = result { self.settled(plan) }
         }
     }
 
@@ -897,7 +907,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         guard active == nil, !endingSession else {
             return done(.failure(HandsError(409, "busy", "A plan is still active. Wait for it to finish.")))
         }
-        guard owner == nil || doubt == nil || !macExecutors.isEmpty else {
+        guard doubt == nil || !macExecutors.isEmpty else {
             return done(.failure(HandsError(503, "no_executor", "The Mac has not said its last run stopped. Try again once it is connected.")))
         }
         revisionScope = UUID().uuidString
@@ -909,7 +919,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                 endingSession = false
                 lastProof = nil
                 session = ["state": "off"]
-                owner = nil
+                (owner, doubt) = (nil, nil)
                 emit("session.state", ["state": "ended", "by": "agent"])
                 return done(.success(["ok": true, "session": reply]))
             }
@@ -1526,7 +1536,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         guard let ex = executors[plan.executor ?? ""], ex.connected else { return finish(plan, "error", "executor_lost") }
         let before = owner
         owner = plan.caller
-        doubt = nil
+        doubt = plan.caller == nil ? nil : (plan, false)
         setStatus(plan, "running")
         var started: JSONObject = ["plan_id": plan.planId, "plan_hash": plan.planHash ?? NSNull()]
         if let origin = plan.binding?["origin"] { started["origin"] = origin }
@@ -1544,6 +1554,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             guard let self else { return }
             switch result {
             case .success(let run):
+                self.settled(plan, plan.caller)
                 for step in run["steps"] as? [JSONObject] ?? [] {
                     if let i = step["i"] as? Int, i >= 1, i <= plan.steps.count {
                         var copy = step
@@ -1574,9 +1585,10 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                 self.finish(plan, final, final == "unconfirmed" ? "effect_unconfirmed" : run["reason"] as? String)
             case .failure(let error):
                 // A restart or a lost executor kills the plan. A step already started stays unknown, never replayed.
-                // Refused by the Mac before any step, it is whose it was. Any other end leaves a doubt, which the Mac itself settles.
-                let refused = error.code == "executor_error" && plan.steps.allSatisfy { $0.string("status") == "not_run" }
-                if plan.caller != nil, self.owner?.id == plan.caller?.id { (self.owner, self.doubt) = refused ? (before, nil) : (self.owner, plan) }
+                // Refused by the Mac before any step, it is whose it was. Without the Mac's word the doubt stays.
+                if error.code == "executor_error" {
+                    self.settled(plan, plan.steps.allSatisfy { $0.string("status") == "not_run" } ? before : plan.caller)
+                }
                 self.finish(plan, plan.stopping == "stop" ? "stopped" : "error", error.code)
             }
         }

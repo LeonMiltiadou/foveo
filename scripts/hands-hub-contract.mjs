@@ -1088,6 +1088,14 @@ try {
   mac.cutOff = true;
   const cut = await api('POST', `/v1/hands/plans?${ours}`, tokens.run, wait('cut-off'));
   await until(() => !mac.running, 'the link drops');
+  // Late reports, from before the run, settle nothing: neither now nor while the run still goes on.
+  const late = async () => {
+    for (const state of ['ended', 'off']) await mac.post('event', { kind: 'session.state', state, by: 'idle' });
+    await refusedToOthers();
+    await mac.post('event', { kind: 'session.state', state: 'thinking' });
+    await refusedToOthers();
+  };
+  await late();
   await api('POST', `/v1/hands/plans/${cut.body.plan_id}/stop`, tokens.run, { action: 'stop' });
   const unsure = await until(async () => { const b = (await api('GET', `/v1/hands/plans/${cut.body.plan_id}`, tokens.read)).body; return ['running', 'stopping'].includes(b.status) ? null : b; }, 'the plan ends without its word');
   assert.deepEqual([unsure.status, unsure.reason], ['stopped', 'stop_unconfirmed']);
@@ -1097,9 +1105,7 @@ try {
   mac.stillRuns = new Promise((r) => { over = r; });
   mac.start();
   await until(() => mac.sessions.some((c) => c.op === 'settle'), 'the hub asks the Mac');
-  // The run still goes on there. A late report from before it settles nothing.
-  await mac.post('event', { kind: 'session.state', state: 'thinking' });
-  await refusedToOthers();
+  await late();
   await mac.post('event', { kind: 'session.state', state: 'paused', handback: 'taken_over', hold });
   over();
   await until(async () => !(await api('GET', '/v1/hands/status', tokens.read)).body.session.caller, 'the Mac says it is over');
