@@ -899,6 +899,9 @@ export class HandsHub {
     if (input.kind === 'step.started' && plan.status === 'waiting' && !plan.stopping) this.setStatus(plan, 'running');
     if (input.kind === 'step.started' && input.step) plan.steps[input.step - 1] = { i: input.step, status: 'unknown' };
     if (input.kind === 'step.finished' && input.step && input.status) {
+      // The Mac lists its windows only between commands, so one a step just opened counts from here.
+      const opened = input.target;
+      if (opened?.startsWith('window:') && !ex.targets.some((t) => t.id === opened)) ex.targets.push({ id: opened, surface: 'mac' });
       plan.steps[input.step - 1] = {
         i: input.step, status: input.status, ...(input.effect ? { effect: input.effect } : {}), ...(input.ms !== undefined ? { ms: input.ms } : {}),
         ...(input.target ? { target: input.target } : {}),
@@ -1309,6 +1312,9 @@ export class HandsHub {
         ...(resolved?.route ? { route: resolved.route } : {}),
         ...(strict && (!result.background_only || resolved?.route !== permitted || !receivers[index])
           ? { tier: 'blocked' as const, reason: 'background_unavailable' } : { tier: resolved?.tier ?? 'unknown' }),
+        // What the executor found there: a ref alone says nothing to whoever judges the plan.
+        ...(resolved?.role ? { role: resolved.role } : {}),
+        ...(resolved?.name ? { name: resolved.name } : {}),
         ...(resolved?.app_approval ? { app_approval: resolved.app_approval } : {}),
         ...(resolved?.missing ? { missing: true } : {}),
         ...(resolved?.opens ? { opens: true } : {}),

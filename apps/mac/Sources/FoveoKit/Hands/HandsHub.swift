@@ -706,6 +706,10 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             plan.steps[step - 1] = ["i": step, "status": "unknown"]
         }
         if kind == "step.finished", let step = input["step"] as? Int, step >= 1, step <= plan.steps.count, let status = input["status"] {
+            // The Mac lists its windows only between commands, so one a step just opened counts from here.
+            if let opened = input["target"] as? String, opened.hasPrefix("window:"), !ex.targets.contains(where: { $0.string("id") == opened }) {
+                ex.targets.append(["id": opened, "surface": "mac"])
+            }
             var entry: JSONObject = ["i": step, "status": status]
             if let effect = input["effect"] { entry["effect"] = effect }
             if let ms = input["ms"] { entry["ms"] = ms }
@@ -1250,6 +1254,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                         entry["tier"] = "blocked"
                         entry["reason"] = "background_unavailable"
                     }
+                    // What the executor found there: a ref alone says nothing to whoever judges the plan.
+                    for field in ["role", "name"] { entry[field] = resolved?[field] }
                     if let why = resolved?["app_approval"] { entry["app_approval"] = why }
                     if resolved?["missing"] as? Bool == true { entry["missing"] = true }
                     if resolved?["opens"] as? Bool == true { entry["opens"] = true }
