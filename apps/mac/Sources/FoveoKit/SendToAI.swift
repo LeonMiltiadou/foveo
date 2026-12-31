@@ -167,19 +167,45 @@ struct SendToAI: View {
         let target = rememberedTarget
         Task {
             defer { setBusy(false) }
-            let result = await Self.deliver(shots: selected, target: target)
-            switch result.outcome {
-            case .sent(let receipt):
-                onSent?(selected, keep)
+            switch await Self.sendDirect(selected, to: target, keep: keep, onSent: onSent) {
+            case .gone(let session), .notSaved(let session):
+                // The popover says what went wrong and, for a place that is gone, asks for another.
+                setPrepared(session)
+                showing = true
+            case .saved(let receipt):
                 if placement == .editor || placement == .card || placement == .header {
                     SendHUD.show(batchId: receipt.batchId,
-                                 target: receipt.dispatched == true ? (receipt.targetName ?? target?.name) : nil)
+                                 target: receipt.targetName ?? target?.name,
+                                 arrived: receipt.arrived(at: target))
                 }
-            case .copiedFallback, .failed:
-                setPrepared(result.session)
-                showing = true
             }
         }
+    }
+
+    /// What one press of Send led to.
+    enum Direct {
+        case gone(SendPopover.Session)
+        case saved(BridgeReceipt)
+        case notSaved(SendPopover.Session)
+    }
+
+    /// `onSent` is what makes a card or window say Sent and go away, so a refused batch never reaches it.
+    @MainActor static func sendDirect(
+        _ shots: [Shot],
+        to target: BridgeTarget?,
+        keep: Bool,
+        connect: (() throws -> BridgeClient)? = nil,
+        store: LocalInboxStore? = nil,
+        board: NSPasteboard? = nil,
+        onSent: (([Shot], Bool) -> Void)?
+    ) async -> Direct {
+        // One session, so the Hub that was asked is the one that is sent to.
+        let session = SendPopover.Session(shots: shots, connect: connect ?? BridgeSettings.client)
+        if let target, await session.isGone(target) { return .gone(session) }
+        let result = await deliver(shots: shots, target: target, connect: connect, in: session, store: store, board: board)
+        guard case .sent(let receipt) = result.outcome else { return .notSaved(result.session) }
+        if receipt.arrived(at: target) { onSent?(shots, keep) }
+        return .saved(receipt)
     }
 
     @MainActor
@@ -188,12 +214,13 @@ struct SendToAI: View {
         note: String = "",
         target: BridgeTarget? = nil,
         connect: (() throws -> BridgeClient)? = nil,
+        in opened: SendPopover.Session? = nil,
         readyLocal: (@MainActor () async throws -> BridgeClient)? = nil,
         hasConfiguredLocalAgent: ((String) -> Bool)? = nil,
         store: LocalInboxStore? = nil,
         board: NSPasteboard? = nil
     ) async -> (session: SendPopover.Session, outcome: SendPopover.Session.Outcome) {
-        let session = SendPopover.Session(shots: shots, connect: connect ?? BridgeSettings.client)
+        let session = opened ?? SendPopover.Session(shots: shots, connect: connect ?? BridgeSettings.client)
         let outcome = await session.deliver(
             note: note,
             target: target,
@@ -378,6 +405,8 @@ struct SendPopover: View {
             case copied(queued: Bool)
             case connected([BridgeTarget])
             case sent(String)
+            /// Kept in the Inbox; the place it was meant for didn't take it.
+            case refused(String)
         }
 
         enum Outcome: Equatable {
@@ -388,6 +417,8 @@ struct SendPopover: View {
 
         @Published var state: State
         @Published var target: BridgeTarget?
+        /// The place picked last time, when the Hub no longer lists it.
+        @Published var goneTarget: String?
         @Published var sending = false
         @Published var errorMessage: String?
 
@@ -493,7 +524,8 @@ struct SendPopover: View {
             if let bridge = resolvedClient {
                 do {
                     var shouldFallback = false
-                    if checkLocalClients && bridge.isLocalInbox {
+                    // A picked place answers for itself, whoever else is connected.
+                    if checkLocalClients && target == nil && bridge.isLocalInbox {
                         let clients = try await bridge.connectedClients()
                         let targets = try await bridge.targets()
                         let configured: Bool
@@ -518,7 +550,8 @@ struct SendPopover: View {
                         if result.dispatched == true, let name = result.targetName ?? target?.name {
                             state = .sent("Sent to \(name). Prompt copied.")
                         } else if target != nil {
-                            state = .sent("Saved to your Inbox, but the thread didn’t answer. Paste the copied prompt.")
+                            let why = result.dispatchReason ?? "The thread didn’t answer."
+                            state = .refused("Saved to your Inbox, not sent. \(why) The prompt is copied.")
                         } else {
                             state = .sent("Saved to your Inbox. Paste the copied prompt into your agent.")
                         }
@@ -551,6 +584,61 @@ struct SendPopover: View {
             } catch {
                 errorMessage = error.localizedDescription
                 return .failed(error.localizedDescription)
+            }
+        }
+
+        /// Whether the Hub answered and no longer lists this place. It then offers what the Hub does list, so the
+        /// popover needn't ask again. A Hub that can't say leaves it to the send.
+        func isGone(_ place: BridgeTarget) async -> Bool {
+            guard let list = try? await client?.targetList(), list.error == nil,
+                  !list.targets.contains(where: { $0.id == place.id }) else { return false }
+            goneTarget = place.name
+            state = .connected(list.targets)
+            return true
+        }
+
+        /// Asks the Hub what it lists and offers it. False when nobody here would read the Inbox.
+        func look(remembered: BridgeTarget?, hasConfiguredLocalAgent: ((String) -> Bool)? = nil) async throws -> Bool {
+            guard let bridge = client else { return false }
+            if bridge.isDefaultInbox { _ = try await LocalInbox.shared.ready() }
+            let clients = try await bridge.connectedClients()
+            try Task.checkCancellation()
+            let list = try await bridge.targetList()
+            let targets = list.targets
+            let found = targets.first { $0.id == remembered?.id }
+            let gone = found == nil && list.error == nil ? remembered?.name : nil
+            if bridge.isLocalInbox && clients.isEmpty && targets.isEmpty && gone == nil {
+                let token = bridge.token
+                let configured: Bool
+                if let hasConfiguredLocalAgent {
+                    configured = hasConfiguredLocalAgent(token)
+                } else {
+                    configured = await Task.detached(priority: .utility) {
+                        !AgentConnector().configuredAgents(token: token).isEmpty
+                    }.value
+                }
+                if !configured { return false }
+            }
+            try Task.checkCancellation()
+            target = found
+            goneTarget = gone
+            state = .connected(targets)
+            return true
+        }
+
+        /// After the Hub took the batch: how long the popover stays, and who hears it went.
+        func close(after receipt: BridgeReceipt, target: BridgeTarget?, keep: Bool,
+                   dismiss: () -> Void, onSent: (([Shot], Bool) -> Void)?,
+                   wait: (Double) async -> Void = { try? await Task.sleep(for: .seconds($0)) }) async {
+            if !receipt.arrived(at: target) {
+                await wait(5)
+                dismiss()
+            } else if let onSent {
+                dismiss()
+                onSent(shots, keep)
+            } else {
+                await wait(1.6)
+                dismiss()
             }
         }
 
@@ -594,6 +682,11 @@ struct SendPopover: View {
                     StatusDot(status: .resolved, size: 14)
                     Text(message).fixedSize(horizontal: false, vertical: true)
                 }
+            case .refused(let message):
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(FoveoTheme.accent)
+                    Text(message).fixedSize(horizontal: false, vertical: true)
+                }
             case .checking:
                 HStack {
                     ProgressView().controlSize(.small)
@@ -627,6 +720,10 @@ struct SendPopover: View {
                     Button("Done", action: dismiss).buttonStyle(StudioButton(small: true))
                 }
             case .connected(let targets):
+                if let gone = session.goneTarget {
+                    Text("“\(gone)” isn’t in the list any more. This goes to your Inbox unless you pick another.")
+                        .font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
                 destination(targets)
                 TextField("Add a note (optional)", text: $note, axis: .vertical)
                     .lineLimit(2...5).textFieldStyle(.plain).focused($focused)
@@ -662,27 +759,10 @@ struct SendPopover: View {
                 if session.errorMessage == nil { await fallback() }
                 return
             }
-            guard case .checking = session.state, let bridge = session.client else { return }
+            guard case .checking = session.state, session.client != nil else { return }
             do {
-                if bridge.isDefaultInbox { _ = try await LocalInbox.shared.ready() }
-                let clients = try await bridge.connectedClients()
-                try Task.checkCancellation()
-                let targets = try await bridge.targets()
-                let configured: Bool
-                if bridge.isLocalInbox && clients.isEmpty && targets.isEmpty {
-                    let token = bridge.token
-                    configured = await Task.detached(priority: .utility) {
-                        !AgentConnector().configuredAgents(token: token).isEmpty
-                    }.value
-                } else {
-                    configured = false
-                }
-                if bridge.isLocalInbox && clients.isEmpty && targets.isEmpty && !configured && !Task.isCancelled { return await fallback() }
-                if !Task.isCancelled {
-                    let remembered = TargetMemory.remembered(for: BridgeSettings.address)
-                    session.target = targets.first { $0.id == remembered?.id }
-                    session.state = .connected(targets)
-                }
+                let ready = try await session.look(remembered: TargetMemory.remembered(for: BridgeSettings.address))
+                if !ready && !Task.isCancelled { await fallback() }
             } catch {
                 if !Task.isCancelled { await fallback() }
             }
@@ -789,24 +869,8 @@ struct SendPopover: View {
         let note = note, target = session.target
         TargetMemory.remember(target, for: BridgeSettings.address)
         Task {
-            let outcome = await session.deliver(note: note, target: target)
-            switch outcome {
-            case .sent(let receipt):
-                if let onSent {
-                    if target != nil, receipt.dispatched != true {
-                        try? await Task.sleep(for: .seconds(1.6))
-                    }
-                    dismiss()
-                    onSent(shots, keep)
-                } else {
-                    try? await Task.sleep(for: .seconds(1.6))
-                    dismiss()
-                }
-            case .copiedFallback:
-                break
-            case .failed:
-                break
-            }
+            guard case .sent(let receipt) = await session.deliver(note: note, target: target) else { return }
+            await session.close(after: receipt, target: target, keep: keep, dismiss: dismiss, onSent: onSent)
         }
     }
 }
@@ -842,22 +906,27 @@ enum SendHUD {
     private static var panel: NSPanel?
     private static var dismissTask: Task<Void, Never>?
 
-    static func message(for batchId: String, target: String? = nil) -> String {
+    static func message(for batchId: String, target: String? = nil, arrived: Bool = true) -> String {
         let trimmed = batchId.trimmingCharacters(in: .whitespacesAndNewlines)
-        var prefix = trimmed.isEmpty ? "Sent" : "Sent \(trimmed)"
-        if let target, !target.isEmpty { prefix += " to \(target)" }
+        let verb = arrived ? "Sent" : "Saved"
+        var prefix = trimmed.isEmpty ? verb : "\(verb) \(trimmed)"
+        if let target, !target.isEmpty { prefix += arrived ? " to \(target)" : ", not sent to \(target)" }
         return "\(prefix) · Prompt copied (⌘V)"
     }
 
-    static func show(batchId: String, target: String? = nil) {
+    static func show(batchId: String, target: String? = nil, arrived: Bool = true) {
         guard Outside.allows("send-hud") else { return }
         dismissTask?.cancel()
         panel?.orderOut(nil)
         panel = nil
 
-        let text = message(for: batchId, target: target)
+        let text = message(for: batchId, target: target, arrived: arrived)
         let content = HStack(spacing: 8) {
-            StatusDot(status: .resolved, size: 15)
+            if arrived {
+                StatusDot(status: .resolved, size: 15)
+            } else {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(FoveoTheme.accent)
+            }
             Text(text)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(FoveoTheme.ink)
@@ -900,7 +969,7 @@ enum SendHUD {
         }
 
         dismissTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(2))
+            try? await Task.sleep(for: .seconds(arrived ? 2 : 5))
             guard !Task.isCancelled, panel === hud else { return }
             NSAnimationContext.runAnimationGroup({ ctx in
                 ctx.duration = 0.22

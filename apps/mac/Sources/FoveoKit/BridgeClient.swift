@@ -71,6 +71,11 @@ struct BridgeReceipt: Decodable, Equatable {
     let prompt: String
     let dispatched: Bool?
     let targetName: String?
+    /// The place's own words when it refused, such as a project that is gone.
+    let dispatchReason: String?
+
+    /// Without a place to go, the Inbox is where it was meant to arrive.
+    func arrived(at target: BridgeTarget?) -> Bool { target == nil || dispatched == true }
 }
 
 struct HubHealth: Sendable, Equatable {
@@ -116,20 +121,23 @@ extension BridgeClient {
         }
     }
 
-    func targets() async throws -> [BridgeTarget] {
-        struct List: Decodable { let enabled: Bool; let targets: [BridgeTarget] }
+    func targets() async throws -> [BridgeTarget] { try await targetList().targets }
+
+    /// `error` is set when the Hub answered but couldn't read the list, so an empty one proves nothing.
+    func targetList() async throws -> (targets: [BridgeTarget], error: String?) {
+        struct List: Decodable { let enabled: Bool; let targets: [BridgeTarget]; let error: String? }
         let started = CFAbsoluteTimeGetCurrent()
         let host = DiagnosticFileLogger.safeHost(from: base) ?? "unknown"
         do {
             let list: List = try await fetch("targets")
             let result = list.enabled ? list.targets : []
-            DiagnosticLog.info("bridge", "targets.ok", [
+            DiagnosticLog.info("bridge", list.error == nil ? "targets.ok" : "targets.unread", [
                 "host": .string(host),
                 "enabled": .bool(list.enabled),
                 "count": .int(result.count),
                 "ms": .int(Int((CFAbsoluteTimeGetCurrent() - started) * 1000)),
             ])
-            return result
+            return (result, list.error)
         } catch {
             DiagnosticLog.warn("bridge", "targets.failed", [
                 "host": .string(host),

@@ -69,7 +69,12 @@ extension HandsMacExecutor {
                 if ready { return false }
                 if chromium, node.axRole == "AXScrollArea" { _ = HandsAX.string(node.element, kAXRoleAttribute) }
                 if node.axRole == "AXWebArea" {
-                    ready = !node.children.isEmpty && HandsAX.attribute(node.element, "AXLoaded") as? Bool != false
+                    let hidden = HandsAX.attribute(node.element, "AXHidden") as? Bool == true
+                    let emptyFrame = node.frame.map { $0.width < 1 || $0.height < 1 } ?? false
+                    if !hidden && !emptyFrame,
+                       !node.children.isEmpty && HandsAX.attribute(node.element, "AXLoaded") as? Bool != false {
+                        ready = true
+                    }
                     return false
                 }
                 // A large toolbar or tab strip cannot contain the active page.
