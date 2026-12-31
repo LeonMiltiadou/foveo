@@ -1099,6 +1099,12 @@ try {
   await api('POST', `/v1/hands/plans/${cut.body.plan_id}/stop`, tokens.run, { action: 'stop' });
   const unsure = await until(async () => { const b = (await api('GET', `/v1/hands/plans/${cut.body.plan_id}`, tokens.read)).body; return ['running', 'stopping'].includes(b.status) ? null : b; }, 'the plan ends without its word');
   assert.deepEqual([unsure.status, unsure.reason], ['stopped', 'stop_unconfirmed']);
+  // Its caller hears that nobody is sure, also once the Mac has settled it: never that it was done, or that nothing ran.
+  const notSure = async () => {
+    const again = (await api('POST', `/v1/hands/plans?${ours}`, tokens.run, wait('cut-off'))).body;
+    assert.deepEqual([again.plan_id, again.status, again.ok, again.dispatched, again.needs_check], [cut.body.plan_id, 'stopped', false, true, true]);
+  };
+  await notSure();
   await refusedToOthers();
   mac.cutOff = false;
   let over;
@@ -1109,6 +1115,9 @@ try {
   await mac.post('event', { kind: 'session.state', state: 'paused', handback: 'taken_over', hold });
   over();
   await until(async () => !(await api('GET', '/v1/hands/status', tokens.read)).body.session.caller, 'the Mac says it is over');
+  await mac.post('event', { kind: 'session.state', state: 'thinking' });
+  await notSure();
+  await mac.post('event', { kind: 'session.state', state: 'paused', handback: 'taken_over', hold });
   assert.equal((await api('POST', `/v1/hands/look?${others}`, tokens.run, {})).body.error, 'paused_by_user', 'the person still has it');
   await mac.post('event', { kind: 'session.state', state: 'thinking' });
   mac.hold = new Promise((r) => { mac.release = r; });

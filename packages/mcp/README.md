@@ -200,7 +200,7 @@ A wrapper can drive Hands itself over `http://127.0.0.1:47832/v1/hands/` with a 
 With `clients: "driver-only"`, a wrapper says whose each call is by adding `?caller=<id>&caller_name=<name>` to `look`, `plans`, `plans/:id` and `session/end`, URL-encoded. The id is 1 to 128 letters, digits or `_ . : -`, for example one of your chats. The name shows in the bar on the Mac.
 
 - Without an id and a name, `look`, `plans` and `session/end` answer `400 caller_required`. Reading a plan needs neither, and the id alone counts as its caller asking.
-- From a caller's first move until the session ends, the Mac is theirs. Anyone else gets `409 busy` with `held_by`, and `session.caller` in the status says who has it. If the link to the Mac drops during a run, it stays theirs until the Mac is back and says nothing runs.
+- From a caller's first move until the session ends, the Mac is theirs. Anyone else gets `409 busy` with `held_by`, and `session.caller` in the status says who has it. If the link to the Mac drops during a run, it stays theirs until the Mac is back and that run is over. The run itself then reads `needs_check`: look again before you go on.
 - A plan stops 5 seconds after its caller last asked about it, with `reason: "caller_gone"`. Read `plans/:id` every second or so while it runs or waits. `?wait=1` answers within 3 seconds of the plan starting in this mode, so you can ask again in time. If you hang up before it starts, it never does.
 
 Only a token made for the Mac can connect as the Mac: `foveo hands token create --scopes hands:executor --surface mac`. Foveo for Mac makes its own. One too old to do so cannot use Hands here until it is updated, and `surfaces.mac.reason` says so. Its screenshots and pins still work.

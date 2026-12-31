@@ -1586,9 +1586,12 @@ export class HandsHub {
     } catch (error) {
       // A restart or a lost executor kills the plan. A step already started stays unknown, never replayed.
       const code = error instanceof HandsError ? error.code : 'executor_error';
-      // Refused by the Mac before any step, it is whose it was. Without the Mac's word the doubt stays.
+      // Refused by the Mac before any step, it is whose it was. Without the Mac's word the doubt stays, and its next step may have run.
       if (error instanceof HandsError && code === 'executor_error') {
         this.settled(plan, plan.steps.every((step) => step.status === 'not_run') ? before : plan.caller);
+      } else if (this.doubt?.plan === plan && !plan.steps.some((step) => step.status === 'unknown')) {
+        const next = plan.steps.find((step) => step.status === 'not_run');
+        if (next) plan.steps[next.i - 1] = { i: next.i, status: 'unknown' };
       }
       this.finish(plan, plan.stopping === 'stop' ? 'stopped' : 'error', code);
     }

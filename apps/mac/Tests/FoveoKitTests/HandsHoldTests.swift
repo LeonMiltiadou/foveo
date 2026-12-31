@@ -399,6 +399,7 @@ struct HandsHoldTests {
         #expect(started.string("status") == "running" && rig.executor.isBusy, "\(started)")
         rig.hub.hands.attach(nil)
         #expect(try await rig.read(started).string("reason") == "executor_lost")
+        #expect(try await rig.plan("long", ms: 6_000).body["needs_check"] as? Bool == true, "Its caller hears that nobody is sure.")
         func other() async throws -> String { try await rig.post("look", ["target": "mac"], as: "chat:2").body.string("error") }
         #expect(try await other() == "busy")
         #expect(try await rig.post("session/end", [:]).body.string("error") == "no_executor", "Nobody can say it stopped.")
