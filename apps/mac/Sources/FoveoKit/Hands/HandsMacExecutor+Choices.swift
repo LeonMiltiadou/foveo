@@ -111,7 +111,9 @@ extension HandsMacExecutor {
         // The old checkbox can answer AX reads while Chromium's deferred
         // accessibility serialization flushes a replacement. Give a still-live
         // original enough quiet time to outlast that throttle, and avoid
-        // confirming while the bound page or window is still posting updates.
+        // confirming while the bound page or window is still posting updates
+        // (bounding unsettled retries to 2 so pages with continuous unrelated
+        // updates still settle instead of looping indefinitely).
         let chromium = isChromium(bound.pid)
         var previous: HandsNode?
         var previousEvents = settle.events
@@ -148,6 +150,9 @@ extension HandsMacExecutor {
                     previousEvents = currentEvents
                     previousTitle = currentTitle
                     continue
+                }
+                if pageMoved, settle.expired, CFEqual(verified.element, node.element) {
+                    return sent
                 }
                 guard let desired else { return sent }
                 if verified.checked == desired { return Outcome(effect: "confirmed", evidence: "checked_changed") }

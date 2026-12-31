@@ -98,15 +98,18 @@ final class HandsSettle {
     }
 
     /// Waits until the app has been quiet for `quiet` seconds, at most a short cap.
-    /// Returns `true` when the quiet interval elapsed before the cap or plan deadline.
+    /// Returns `true` when the quiet interval completes at or before the cap and plan deadline.
     @discardableResult
     func wait(quiet: TimeInterval, cap: TimeInterval = 0.9) -> Bool {
         let start = ProcessInfo.processInfo.systemUptime
         let end = min(start + cap, planEnd)
-        while active(), ProcessInfo.processInfo.systemUptime < end {
-            pump(0.01)
-            let since = ProcessInfo.processInfo.systemUptime - max(last, start)
-            if since >= quiet { return true }
+        while active() {
+            let remaining = end - ProcessInfo.processInfo.systemUptime
+            if remaining <= 0 { return false }
+            pump(min(0.01, remaining))
+            let now = ProcessInfo.processInfo.systemUptime
+            let quietAt = max(last, start) + quiet
+            if active(), now >= quietAt, quietAt <= end { return true }
         }
         return false
     }
