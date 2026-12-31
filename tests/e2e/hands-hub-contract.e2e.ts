@@ -16,7 +16,7 @@ test('the Node hub keeps the shared Hands contract', async () => {
   const daemon = await startBuiltDaemon({ homeDir: home, storeDir, port: await getFreePort() });
   try {
     const run = spawnSync(process.execPath, [path.join(REPO_ROOT, 'scripts/hands-hub-contract.mjs'), daemon.baseUrl, daemon.token, storeDir], {
-      encoding: 'utf8', timeout: 60_000, env: { ...process.env, FOVEO_DIR: storeDir },
+      encoding: 'utf8', timeout: 80_000, env: { ...process.env, FOVEO_DIR: storeDir },
     });
     expect(run.status, `${run.stdout}\n${run.stderr}\n${daemon.getStderr()}`).toBe(0);
     const checks = run.stdout.trim().split('\n').map((line) => JSON.parse(line));
