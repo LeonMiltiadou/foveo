@@ -64,12 +64,15 @@ export function resolveRetentionDays(overrideDays?: number): number {
 
 export function getRuntimePaths(overrideDir?: string): RuntimePaths {
   const baseDir = resolveBaseDir(overrideDir);
+  const logsDir = path.join(baseDir, 'logs');
   return {
     baseDir,
     configPath: path.join(baseDir, 'config.json'),
     storePath: path.join(baseDir, 'store.json'),
     capturesDir: path.join(baseDir, 'captures'),
     lockPath: path.join(baseDir, '.store.lock'),
+    logsDir,
+    logPath: path.join(logsDir, 'bridge.log'),
   };
 }
 

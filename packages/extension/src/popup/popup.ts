@@ -1,4 +1,5 @@
 import { eyesRecoveryHint, HANDS_OFF, handsReply, recoveryHint, RELOAD_HANDS, versionMismatchHint } from '../shared/handsRecovery';
+import { formatDiagnosticsReport, readDiagnostics, recordDiagnostic, safeHost } from '../shared/diagnostics';
 import { agentName } from '../shared/agentName';
 import { getEditorInstallLinks, isMacOS } from '../shared/install';
 import { parseServerUrl } from '../shared/url';
@@ -56,10 +57,16 @@ const handsLive = document.getElementById('hands-live')!;
 const handsLiveText = document.getElementById('hands-live-text')!;
 const handsLiveSwitch = document.getElementById('hands-live-switch') as HTMLInputElement;
 const handsStop = document.getElementById('hands-stop') as HTMLButtonElement;
+const copyDiagBtn = document.getElementById('copy-diagnostics') as HTMLButtonElement;
+const diagStatus = document.getElementById('diag-status') as HTMLSpanElement;
 interface HandsView { enabled: boolean; connected: boolean; serverUrl?: string; hubOff?: boolean; error?: string; plan?: { intent: string; step: number; total: number; mode: string } }
 let hands: HandsView | undefined;
 let lastHealth: BridgeHealthResult | undefined;
 let lastStatus: BridgeHealthResult['status'] | undefined;
+let loggedWorkerUnresponsive = false;
+let loggedHandsWorkerStale = false;
+let loggedMismatchSig: string | undefined;
+let diagFeedbackTimer: number | undefined;
 const extensionVersion = chrome.runtime.getManifest().version;
 let settingsSource: HTMLButtonElement | undefined;
 let healthRequest = 0;
@@ -370,6 +377,16 @@ function renderHealth(health?: BridgeHealthResult): void {
   }
 
   const mismatch = connected ? versionMismatchHint(extensionVersion, health?.hubVersion) : undefined;
+  if (mismatch && health?.hubVersion) {
+    const sig = `${extensionVersion}:${health.hubVersion}`;
+    if (loggedMismatchSig !== sig) {
+      loggedMismatchSig = sig;
+      void recordDiagnostic('warn', 'health', 'version_mismatch', {
+        extVersion: extensionVersion,
+        hubVersion: health.hubVersion,
+      });
+    }
+  }
   const eyesHint = (status === 'offline' || status === 'unauthorized') && health
     ? eyesRecoveryHint(status, health.serverUrl)
     : undefined;
@@ -400,6 +417,14 @@ async function refreshHealth(): Promise<void> {
     if (request === healthRequest) checkingHealth = false;
   }
   if (request !== healthRequest) return;
+  if (health === undefined) {
+    if (!loggedWorkerUnresponsive) {
+      loggedWorkerUnresponsive = true;
+      void recordDiagnostic('warn', 'popup', 'worker.unresponsive');
+    }
+  } else {
+    loggedWorkerUnresponsive = false;
+  }
   renderHealth(health);
   if (health?.status === 'connected') {
     void chrome.runtime.sendMessage({ type: 'RECENT_BATCHES' }).then(rows => {
@@ -433,7 +458,14 @@ function renderHands(next: HandsView): void {
 // Keep pin delivery independent and restore the last known switch position on failure.
 async function requestHands(message: { type: 'HANDS_STATE' } | { type: 'HANDS_SET'; enabled: boolean }): Promise<HandsView> {
   const next = await handsReply<HandsView>(message, message.type === 'HANDS_STATE' ? 3000 : undefined);
-  if (typeof next?.enabled === 'boolean' && typeof next.connected === 'boolean') return next;
+  if (typeof next?.enabled === 'boolean' && typeof next.connected === 'boolean') {
+    loggedHandsWorkerStale = false;
+    return next;
+  }
+  if (!loggedHandsWorkerStale) {
+    loggedHandsWorkerStale = true;
+    void recordDiagnostic('warn', 'hands', 'worker.stale');
+  }
   return { enabled: hands?.enabled ?? false, connected: false, error: RELOAD_HANDS };
 }
 
@@ -623,6 +655,33 @@ document.getElementById('cli-copy')!.addEventListener('click', async (event) => 
     button.title = 'Select the command to copy it';
   }
   window.setTimeout(() => { button.innerHTML = icon; }, 1400);
+});
+copyDiagBtn.addEventListener('click', async () => {
+  window.clearTimeout(diagFeedbackTimer);
+  diagStatus.className = 'diag-status';
+  try {
+    const entries = await readDiagnostics();
+    const report = formatDiagnosticsReport(entries, {
+      extensionVersion,
+      eyesStatus: lastStatus ?? 'unresponsive',
+      eyesHost: safeHost(lastHealth?.serverUrl ?? serverUrlInput.value),
+      hubVersion: lastHealth?.hubVersion,
+      agentCount: lastHealth?.clients?.length,
+      handsEnabled: hands?.enabled,
+      handsConnected: hands?.connected,
+      handsHubOff: hands?.hubOff,
+      handsHost: safeHost(hands?.serverUrl),
+    });
+    await navigator.clipboard.writeText(report);
+    diagStatus.textContent = 'Copied';
+  } catch {
+    diagStatus.className = 'diag-status is-err';
+    diagStatus.textContent = 'Couldn’t copy';
+  }
+  diagFeedbackTimer = window.setTimeout(() => {
+    diagStatus.textContent = '';
+    diagStatus.className = 'diag-status';
+  }, 2200);
 });
 disconnectBtn.addEventListener('click', async () => {
   // Two steps: neutral first, red to confirm.

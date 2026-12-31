@@ -4,6 +4,7 @@ import type { PinStore } from '../store.js';
 import { SurfaceSchema, TokenCreateInputSchema, type Scope } from './generated.js';
 import { ALL_SCOPES, HandsError, sanitizeUserNote, type Caller, type HandsHub, type Principal } from './hub.js';
 import { HandsTokens, readPolicy, writePolicy } from './policy.js';
+import { sanitizePathname, type DiagnosticLogger } from '../logger.js';
 
 const MAX_BODY_BYTES = 1024 * 1024;
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
@@ -22,6 +23,7 @@ export interface HandsRouteContext {
   publicMode: boolean;
   /** Spends a single-use Connect link minted by `POST /pair/create {"mode":"hands"}`. */
   redeemHandsLink: (nonce: unknown) => { ok: true } | { ok: false; reason: 'invalid' | 'expired' };
+  logger?: DiagnosticLogger;
 }
 
 /** True when a request came straight from this machine, not through a proxy or a tunnel. */
@@ -90,7 +92,7 @@ function loopbackHost(req: http.IncomingMessage, url: URL): boolean {
  * Turns Hands on for Foveo for Chrome: pins the extension that asked and issues its executor token,
  * replacing any earlier one. Reached only by the admin token or a Connect link, and only from an extension.
  */
-function enroll(ctx: HandsRouteContext, tokens: HandsTokens, res: http.ServerResponse, origin: string, extensionId: string): void {
+function enroll(ctx: HandsRouteContext, tokens: HandsTokens, res: http.ServerResponse, origin: string, extensionId: string, via: 'nonce' | 'admin'): void {
   if (readPolicy(ctx.store.paths.baseDir).error) throw new HandsError(409, 'policy_invalid');
   let created;
   try {
@@ -102,6 +104,7 @@ function enroll(ctx: HandsRouteContext, tokens: HandsTokens, res: http.ServerRes
   } catch {
     throw new HandsError(503, 'unavailable');
   }
+  ctx.logger?.info('hands', 'executor.enrolled', { surface: 'browser', via });
   res.setHeader('Access-Control-Allow-Origin', origin);
   res.setHeader('Vary', 'Origin');
   send(res, 201, {
@@ -173,7 +176,7 @@ export async function handleHandsRequest(req: http.IncomingMessage, res: http.Se
       if (!ctx.redeemHandsLink(input.nonce).ok) {
         throw new HandsError(401, 'link_expired', 'This Connect link expired or was already used. Click Connect in Foveo again.');
       }
-      return enroll(ctx, tokens, res, origin!, extensionId);
+      return enroll(ctx, tokens, res, origin!, extensionId, 'nonce');
     }
     let principal: Principal | undefined;
     if (ctx.verifyAdmin(token)) principal = { kind: 'admin', id: 'admin', scopes: ALL_SCOPES, valid: () => ctx.verifyAdmin(token) };
@@ -255,7 +258,7 @@ export async function handleHandsRequest(req: http.IncomingMessage, res: http.Se
       const extensionId = EXTENSION_ORIGIN.exec(origin ?? '')?.[1];
       if (!extensionId) throw new HandsError(403, 'origin_refused', 'Only Foveo for Chrome can turn Hands on this way.');
       await readBody(req);
-      return enroll(ctx, tokens, res, origin!, extensionId);
+      return enroll(ctx, tokens, res, origin!, extensionId, 'admin');
     }
 
     if (method === 'POST' && path === '/v1/hands/executor/leave') {
@@ -269,6 +272,7 @@ export async function handleHandsRequest(req: http.IncomingMessage, res: http.Se
       hub.switchedOff();
       hub.stopAll();
       if (principal.kind === 'token') tokens.revoke(principal.id);
+      ctx.logger?.info('hands', 'executor.left', { surface: principal.surface ?? 'browser' });
       return send(res, 200, { ok: true, enabled: false });
     }
 
@@ -333,8 +337,21 @@ export async function handleHandsRequest(req: http.IncomingMessage, res: http.Se
     throw new HandsError(404, 'not_found');
   } catch (error) {
     if (error instanceof HandsError) {
+      const level = error.status >= 500 ? 'error' : 'warn';
+      ctx.logger?.write(level, 'hands', 'route.error', {
+        method,
+        path: sanitizePathname(path),
+        status: error.status,
+        reason: error.code,
+      });
       return send(res, error.status, { ok: false, error: error.code, ...(error.message !== error.code ? { message: error.message } : {}), ...error.extra });
     }
+    ctx.logger?.error('hands', 'route.error', {
+      method,
+      path: sanitizePathname(path),
+      status: 500,
+      reason: 'internal',
+    });
     return send(res, 500, { ok: false, error: 'internal' });
   }
 }

@@ -246,4 +246,6 @@ export interface RuntimePaths {
   storePath: string;
   capturesDir: string;
   lockPath: string;
+  logsDir: string;
+  logPath: string;
 }

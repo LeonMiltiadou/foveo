@@ -1,4 +1,5 @@
 import { CONNECT_FROM_MAC, CONNECT_LOCAL_ONLY, handsReply, LOCAL_ONLY, RELOAD_HANDS, recoveryHint } from '../shared/handsRecovery';
+import { recordDiagnostic, safeHost } from '../shared/diagnostics';
 
 const NONCE_PATTERN = /^[a-f0-9]{16,128}$/i;
 
@@ -133,6 +134,10 @@ async function runAutoPair(): Promise<void> {
   }
 
   if (!NONCE_PATTERN.test(rawHash)) {
+    void recordDiagnostic('warn', 'pairing', 'connect.invalid_link', {
+      mode: handsMode ? 'hands' : 'eyes',
+      host: safeHost(bridgeUrl),
+    });
     updatePageUi(
       'error',
       handsMode ? 'Connect failed' : 'Missing pairing code',
@@ -192,12 +197,21 @@ async function connectHands(bridgeUrl: string, nonce: string): Promise<void> {
   if (title) title.textContent = 'Connecting Chrome Hands…';
   const response = await handsReply<PairResponse>({ type: 'HANDS_CONNECT', bridgeUrl, nonce });
   if (response?.ok) {
+    void recordDiagnostic('info', 'pairing', 'connect.complete', {
+      mode: 'hands',
+      host: safeHost(bridgeUrl),
+      handsOk: true,
+    });
     updatePageUi('paired', 'Chrome Hands connected.', 'Your agent can now use this browser. Screenshots still go where they did.',
       undefined, 'Connected');
     showSampleAction(bridgeUrl);
     startAutoClose();
     return;
   }
+  void recordDiagnostic('warn', 'pairing', response ? 'connect.failed' : 'connect.worker_stale', {
+    mode: 'hands',
+    host: safeHost(bridgeUrl),
+  });
   updateRetryHint('hands');
   updatePageUi('error', 'Connect failed', recoveryHint(response?.error) || RELOAD_HANDS);
 }
@@ -245,9 +259,27 @@ async function connectBoth(bridgeUrl: string, rawHash: string): Promise<void> {
     })(),
     (async (): Promise<PairResponse> => {
       const res = await handsReply<PairResponse>({ type: 'HANDS_CONNECT', bridgeUrl, nonce: handsNonce });
+      if (!res) {
+        void recordDiagnostic('warn', 'pairing', 'connect.worker_stale', {
+          mode: 'connect',
+          host: safeHost(bridgeUrl),
+        });
+      }
       return res ?? { ok: false, error: RELOAD_HANDS };
     })(),
   ]);
+
+  void recordDiagnostic(
+    eyesOutcome.ok && handsOutcome.ok ? 'info' : 'warn',
+    'pairing',
+    'connect.complete',
+    {
+      mode: 'connect',
+      host: safeHost(bridgeUrl),
+      eyesOk: eyesOutcome.ok,
+      handsOk: handsOutcome.ok,
+    },
+  );
 
   if (eyesOutcome.ok) {
     updateLegUi('eyes', 'ok', 'Connected', `Captures send to ${eyesOutcome.bridgeUrl || bridgeUrl}.`);
