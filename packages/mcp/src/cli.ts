@@ -708,6 +708,7 @@ async function main(): Promise<void> {
   let shuttingDown = false;
   let promoting: Promise<void> | undefined;
   let failoverTimer: ReturnType<typeof setTimeout> | undefined;
+  let failoverGeneration = 0;
   const failoverPollMs = resolveFailoverPollMs();
   const clearFailoverTimer = () => {
     if (failoverTimer) {
@@ -795,12 +796,13 @@ async function main(): Promise<void> {
 
   const watchOwner = (initialDelayMs?: number) => {
     clearFailoverTimer();
+    const generation = ++failoverGeneration;
     const scheduleNext = (delayMs: number) => {
-      if (shuttingDown || currentBridge.mode === 'owner') return;
+      if (shuttingDown || currentBridge.mode === 'owner' || generation !== failoverGeneration) return;
       failoverTimer = setTimeout(() => {
         failoverTimer = undefined;
         void tryPromoteToOwner().finally(() => {
-          if (!shuttingDown && currentBridge.mode !== 'owner') {
+          if (!shuttingDown && currentBridge.mode !== 'owner' && generation === failoverGeneration) {
             scheduleNext(nextFailoverDelayMs());
           }
         });

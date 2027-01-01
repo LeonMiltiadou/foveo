@@ -19,10 +19,10 @@ enum LargeFileNotice {
             self.modified = modified
         }
 
-        /// Stable identity for dismissal memory: same file path, size, and modification timestamp.
+        /// Stable identity for dismissal memory: same file path, size, and modification timestamp (microsecond precision).
         var fingerprint: String {
-            let mtime = Int64((modified?.timeIntervalSince1970 ?? 0).rounded())
-            return "\(url.standardizedFileURL.path)|\(bytes)|\(mtime)"
+            let mtimeMicros = Int64(((modified?.timeIntervalSince1970 ?? 0) * 1_000_000).rounded())
+            return "\(url.standardizedFileURL.path)|\(bytes)|\(mtimeMicros)"
         }
     }
 

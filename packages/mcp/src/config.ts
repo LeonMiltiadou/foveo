@@ -106,13 +106,16 @@ export function resolveBuildCommit(): string | undefined {
 }
 
 export function resolveFailoverPollMs(overrideMs?: number): number {
-  const candidate =
-    typeof overrideMs === 'number' && Number.isFinite(overrideMs)
-      ? overrideMs
-      : process.env.FOVEO_FAILOVER_POLL_MS
-        ? Number.parseInt(process.env.FOVEO_FAILOVER_POLL_MS, 10)
-        : DEFAULT_FAILOVER_POLL_MS;
-  if (!Number.isFinite(candidate) || candidate <= 0) return DEFAULT_FAILOVER_POLL_MS;
+  let candidate: number;
+  if (typeof overrideMs === 'number' && Number.isFinite(overrideMs)) {
+    candidate = overrideMs;
+  } else {
+    const raw = process.env.FOVEO_FAILOVER_POLL_MS?.trim();
+    if (!raw) return DEFAULT_FAILOVER_POLL_MS;
+    if (!/^\d+$/.test(raw)) return DEFAULT_FAILOVER_POLL_MS;
+    candidate = Number(raw);
+  }
+  if (!Number.isSafeInteger(candidate) || candidate <= 0) return DEFAULT_FAILOVER_POLL_MS;
   return Math.max(MIN_FAILOVER_POLL_MS, Math.min(MAX_FAILOVER_POLL_MS, Math.floor(candidate)));
 }
 

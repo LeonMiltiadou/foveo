@@ -270,6 +270,7 @@ test('Chrome Web Store release kit and npm tarball pass packaging and CLI smoke 
       env: daemonEnv,
       stdio: ['ignore', 'ignore', 'pipe'],
     });
+    const daemonExit = once(daemonProc, 'exit').catch(() => {});
     let daemonStderr = '';
     daemonProc.stderr!.on('data', (chunk: Buffer) => { daemonStderr += chunk.toString(); });
     try {
@@ -278,8 +279,10 @@ test('Chrome Web Store release kit and npm tarball pass packaging and CLI smoke 
       const daemonEntries = fs.readFileSync(daemonLogPath, 'utf8').trim().split('\n').map(line => JSON.parse(line) as Record<string, unknown>);
       expect(daemonEntries.some(e => e.subsystem === 'lifecycle' && e.event === 'daemon.start' && e.version === version && e.commit === stampedCommit)).toBe(true);
     } finally {
-      daemonProc.kill('SIGTERM');
-      await once(daemonProc, 'exit').catch(() => {});
+      if (daemonProc.exitCode === null && daemonProc.signalCode === null) {
+        daemonProc.kill('SIGTERM');
+      }
+      await daemonExit;
     }
   } finally {
     removeDirSafe(temp);

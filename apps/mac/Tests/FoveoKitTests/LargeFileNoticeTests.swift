@@ -33,6 +33,8 @@ import Testing
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = LargeFileNoticeStore(defaults: defaults)
         let blockedBefore = Outside.blocked.count
+        DiagnosticLog.flush()
+        let logCountBefore = DiagnosticFileLogger.shared.recentLines(maxLines: 10_000).count
 
         // Schedule runs asynchronously off MainActor and updates the in-app banner without any modal or focus steal.
         await LargeFileNotice.schedule(in: root, store: store).value
@@ -45,8 +47,9 @@ import Testing
         #expect(store.summaryLine.contains("Screen Recordings"))
 
         DiagnosticLog.flush()
-        let recentLogs = DiagnosticFileLogger.shared.recentLines(maxLines: 50)
-        #expect(recentLogs.contains { $0.contains("\"event\":\"large_file.detected\"") && $0.contains("\"visibleCount\":1") })
+        let allLogs = DiagnosticFileLogger.shared.recentLines(maxLines: 10_000)
+        let newLogs = Array(allLogs.dropFirst(logCountBefore))
+        #expect(newLogs.contains { $0.contains("\"event\":\"large_file.detected\"") && $0.contains("\"visibleCount\":1") })
 
         // Clicking Show in Finder still goes through Outside.allows("finder").
         store.showInFinder()
@@ -97,6 +100,20 @@ import Testing
         #expect(relaunched.items.map(\.url.lastPathComponent) == ["old-recording.mov", "new-recording.mov"])
         #expect(relaunched.title == "2 files over 1 GB are in your library")
         #expect(relaunched.summaryLine.contains("+1 more"))
+
+        // Subsecond mtime changes on an otherwise identical file produce a distinct fingerprint and resurface it.
+        relaunched.dismiss()
+        #expect(!relaunched.isVisible)
+        let subsecondV1 = LargeFileNotice.Found(url: first, bytes: LargeFileNotice.byteLimit + 10, modified: Date(timeIntervalSince1970: 1_700_000_000.1))
+        let subsecondV2 = LargeFileNotice.Found(url: first, bytes: LargeFileNotice.byteLimit + 10, modified: Date(timeIntervalSince1970: 1_700_000_000.2))
+        #expect(subsecondV1.fingerprint != subsecondV2.fingerprint)
+        LargeFileNotice.present([subsecondV1], in: root, store: relaunched)
+        #expect(relaunched.isVisible)
+        relaunched.dismiss()
+        LargeFileNotice.present([subsecondV1], in: root, store: relaunched)
+        #expect(!relaunched.isVisible)
+        LargeFileNotice.present([subsecondV2], in: root, store: relaunched)
+        #expect(relaunched.isVisible)
     }
 
     @Test func launchPlanStartsLocalInboxAndHandsBeforeLibraryIndex() {

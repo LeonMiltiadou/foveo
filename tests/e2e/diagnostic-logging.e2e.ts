@@ -336,6 +336,8 @@ test('bridge.log suppresses routine probes by default, keeps failures and real e
       storeDir: defaultStoreDir,
       port: await getFreePort(),
       targetsUrl: webhook.url,
+      // Isolate from any parent FOVEO_LOG_LEVEL so we exercise the real default ('info') fallback.
+      extraEnv: { FOVEO_LOG_LEVEL: '' },
     });
 
     // Mint an executor token so we can trigger real 204 /v1/hands/executor/poll (long-poll closed cleanly by switching Hands off/on or waiting? Better: use a fast AbortSignal or check with short poll?)
