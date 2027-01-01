@@ -1,10 +1,32 @@
 import AppKit
 import SwiftUI
 
-/// The version this copy of Foveo is, as its bundle says ("0.2.0"). Nil when running outside the app.
+/// The version this copy of Foveo is, as its bundle says (`CFBundleShortVersionString`, `CFBundleVersion`,
+/// and optional `FoveoGitCommit`). Nil when running outside the app bundle.
 enum AppVersion {
     static func current(_ bundle: Bundle = .main) -> String? {
         (bundle.infoDictionary?["CFBundleShortVersionString"] as? String)?.nilIfBlank
+    }
+
+    static func build(_ bundle: Bundle = .main) -> String? {
+        (bundle.infoDictionary?["CFBundleVersion"] as? String)?.nilIfBlank
+    }
+
+    static func commit(_ bundle: Bundle = .main) -> String? {
+        (bundle.infoDictionary?["FoveoGitCommit"] as? String)?.nilIfBlank
+    }
+
+    /// Human-readable version including build number and optional short commit:
+    /// e.g. `"0.2.0 (142 · 57b67ac)"` when commit is present, or `"0.2.0 (142)"` otherwise.
+    static func display(_ bundle: Bundle = .main) -> String? {
+        format(version: current(bundle), build: build(bundle), commit: commit(bundle))
+    }
+
+    static func format(version: String?, build: String? = nil, commit: String? = nil) -> String? {
+        guard let version = version?.nilIfBlank else { return nil }
+        let details = [build?.nilIfBlank, commit?.nilIfBlank].compactMap { $0 }
+        guard !details.isEmpty else { return version }
+        return "\(version) (\(details.joined(separator: " · ")))"
     }
 }
 
@@ -157,7 +179,7 @@ struct StudioRail: View {
                     .background(MacChrome.fill2, in: Capsule())
                     .overlay(Capsule().strokeBorder(MacChrome.line, lineWidth: 0.5))
                     .fixedSize()
-                    .help("Foveo \(version)")
+                    .help("Foveo \(AppVersion.display() ?? version)")
             }
         }
         .padding(.horizontal, 2)

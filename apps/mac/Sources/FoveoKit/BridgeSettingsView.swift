@@ -562,12 +562,18 @@ struct BridgeControls: View {
         }
         .overlay(alignment: .topTrailing) {
             HStack(spacing: 12) {
+                if let version = AppVersion.display() {
+                    Text("v\(version)")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(MacChrome.faint)
+                }
                 Button("Open Logs") { DiagnosticLog.openLogsFolder() }
                     .buttonStyle(.plain)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(FoveoTheme.secondary)
                 Button(copiedDiagnostics ? "Copied" : "Copy Diagnostics") {
                     DiagnosticLog.copyDiagnosticsToClipboard(
+                        appVersion: AppVersion.display() ?? AppVersion.current(),
                         bridgeAddress: setup.saved,
                         hubVersion: setup.hubVersion,
                         handsEnabled: setup.handsEnabled

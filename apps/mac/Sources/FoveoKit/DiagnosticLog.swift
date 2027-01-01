@@ -65,15 +65,23 @@ final class DiagnosticFileLogger: @unchecked Sendable {
     let fileURL: URL
     let maxBytes: Int
     let maxFiles: Int
+    let minimumLevel: DiagnosticLog.Level
 
     private let queue: DispatchQueue
     private let isoFormatter: ISO8601DateFormatter
 
-    init(directory: URL, fileName: String = "foveo.log", maxBytes: Int = defaultMaxBytes, maxFiles: Int = defaultMaxFiles) {
+    init(
+        directory: URL,
+        fileName: String = "foveo.log",
+        maxBytes: Int = defaultMaxBytes,
+        maxFiles: Int = defaultMaxFiles,
+        minimumLevel: DiagnosticLog.Level? = nil
+    ) {
         self.directory = directory
         self.fileURL = directory.appendingPathComponent(fileName)
         self.maxBytes = max(512, maxBytes)
         self.maxFiles = max(1, maxFiles)
+        self.minimumLevel = DiagnosticLog.Level.resolveMinimum(minimumLevel)
         self.queue = DispatchQueue(label: AppIdentity.current.queueLabel("diagnostics.\(UUID().uuidString)"), qos: .utility)
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -82,6 +90,8 @@ final class DiagnosticFileLogger: @unchecked Sendable {
     }
 
     func write(level: String, subsystem: String, event: String, fields: [String: DiagnosticValue] = [:]) {
+        let parsedLevel = DiagnosticLog.Level.parse(level) ?? .info
+        guard parsedLevel.weight >= minimumLevel.weight else { return }
         let cleanSubsystem = Self.sanitizeString(subsystem)
         let cleanEvent = Self.sanitizeString(event)
         let now = Date()
@@ -320,10 +330,38 @@ final class DiagnosticFileLogger: @unchecked Sendable {
 enum DiagnosticLog {
     enum Level: String, Sendable {
         case debug, info, notice, warn, error
+
+        var weight: Int {
+            switch self {
+            case .debug: return 10
+            case .info: return 20
+            case .notice: return 25
+            case .warn: return 30
+            case .error: return 40
+            }
+        }
+
+        static func parse(_ raw: String?) -> Level? {
+            guard let normalized = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                  !normalized.isEmpty else { return nil }
+            return Level(rawValue: normalized)
+        }
+
+        static func resolveMinimum(
+            _ override: Level? = nil,
+            environment: [String: String] = ProcessInfo.processInfo.environment
+        ) -> Level {
+            if let override { return override }
+            return parse(environment["FOVEO_LOG_LEVEL"]) ?? .info
+        }
     }
 
     static var logsDirectory: URL { DiagnosticFileLogger.shared.directory }
     static var fileURL: URL { DiagnosticFileLogger.shared.fileURL }
+
+    static func debug(_ subsystem: String, _ event: String, _ fields: [String: DiagnosticValue] = [:]) {
+        record(.debug, subsystem, event, fields)
+    }
 
     static func info(_ subsystem: String, _ event: String, _ fields: [String: DiagnosticValue] = [:]) {
         record(.info, subsystem, event, fields)
@@ -377,7 +415,7 @@ enum DiagnosticLog {
     /// Builds a secret-safe diagnostic snapshot suitable for pasting into a bug report.
     static func buildReport(
         logger: DiagnosticFileLogger = .shared,
-        appVersion: String? = AppVersion.current(),
+        appVersion: String? = AppVersion.display() ?? AppVersion.current(),
         bridgeAddress: String? = nil,
         hubVersion: String? = nil,
         handsEnabled: Bool? = nil,
@@ -437,7 +475,7 @@ enum DiagnosticLog {
     @MainActor
     @discardableResult
     static func copyDiagnosticsToClipboard(
-        appVersion: String? = AppVersion.current(),
+        appVersion: String? = AppVersion.display() ?? AppVersion.current(),
         bridgeAddress: String? = BridgeSettings.address,
         hubVersion: String? = nil,
         handsEnabled: Bool? = HandsPolicyStore(directory: LocalInboxStore.directory).enabled

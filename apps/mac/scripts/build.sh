@@ -38,12 +38,30 @@ fi
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 # Release builds stamp the version from the tag (VERSION=v0.2.0 or 0.2.0) and the CI run number.
 # Local source builds keep Info.plist's CFBundleShortVersionString (e.g. 0.2.0) rather than downgrading
-# to the last published git tag, and optionally stamp the commit count as CFBundleVersion.
+# to the last published git tag, and automatically stamp the monotonic git commit count into
+# CFBundleVersion plus the short commit hash into FoveoGitCommit so every build is distinct.
 if [ -n "$VERSION" ]; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION#v}" "$APP/Contents/Info.plist"
-  /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${BUILD_NUMBER:-1}" "$APP/Contents/Info.plist"
-elif [ -n "$BUILD_NUMBER" ]; then
-  /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${BUILD_NUMBER}" "$APP/Contents/Info.plist"
+fi
+RESOLVED_BUILD_NUMBER="$BUILD_NUMBER"
+if [ -z "$RESOLVED_BUILD_NUMBER" ]; then
+  GIT_COUNT=$(git rev-list --count HEAD 2>/dev/null || true)
+  if [[ "$GIT_COUNT" =~ ^[0-9]+$ ]] && [ "$GIT_COUNT" -gt 4 ]; then
+    RESOLVED_BUILD_NUMBER="$GIT_COUNT"
+  elif [ -n "$VERSION" ]; then
+    RESOLVED_BUILD_NUMBER="1"
+  fi
+fi
+if [ -n "$RESOLVED_BUILD_NUMBER" ]; then
+  /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${RESOLVED_BUILD_NUMBER}" "$APP/Contents/Info.plist"
+fi
+GIT_COMMIT=$(git rev-parse --short HEAD 2>/dev/null || true)
+if [ -n "$GIT_COMMIT" ]; then
+  if [ -n "$(git status --porcelain 2>/dev/null || true)" ]; then
+    GIT_COMMIT="${GIT_COMMIT}-dirty"
+  fi
+  /usr/libexec/PlistBuddy -c "Delete :FoveoGitCommit" "$APP/Contents/Info.plist" 2>/dev/null || true
+  /usr/libexec/PlistBuddy -c "Add :FoveoGitCommit string ${GIT_COMMIT}" "$APP/Contents/Info.plist"
 fi
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 # Package the extension's existing page without a Node dependency.

@@ -187,7 +187,7 @@ extension BridgeClient {
             ]
             if let version, !version.isEmpty { fields["hubVersion"] = .string(version) }
             if let handsEnabled = health.handsEnabled { fields["handsEnabled"] = .bool(handsEnabled) }
-            DiagnosticLog.info("bridge", "health.ok", fields)
+            DiagnosticLog.debug("bridge", "health.ok", fields)
             return HubHealth(
                 version: version,
                 clients: clients,

@@ -3,12 +3,121 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { BridgeConfig, RuntimePaths } from './types.js';
 
 export const DEFAULT_PORT = 47832;
 export const BRIDGE_HOST = '127.0.0.1';
 export const SERVER_VERSION: string = createRequire(import.meta.url)('../package.json').version;
 export const DEFAULT_RETENTION_DAYS = 7;
+export const DEFAULT_FAILOVER_POLL_MS = 10_000;
+const MIN_FAILOVER_POLL_MS = 200;
+const MAX_FAILOVER_POLL_MS = 60_000;
+
+let cachedBuildCommit: string | null | undefined;
+
+/**
+ * Returns the short Foveo git commit once per process (zero subprocesses):
+ * 1. Prefers `dist/build-info.json` stamped when building the package (so published npm installs report Foveo's commit).
+ * 2. Falls back to Foveo's own `.git/HEAD` only inside a Foveo source checkout (never reads a consuming project's `.git`).
+ */
+export function resolveBuildCommit(): string | undefined {
+  if (cachedBuildCommit !== undefined) return cachedBuildCommit ?? undefined;
+  try {
+    const buildInfoPath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'build-info.json');
+    if (fs.existsSync(buildInfoPath)) {
+      const parsed = JSON.parse(fs.readFileSync(buildInfoPath, 'utf8')) as { commit?: unknown };
+      if (typeof parsed.commit === 'string' && /^[a-f0-9]{7,12}$/i.test(parsed.commit.trim())) {
+        cachedBuildCommit = parsed.commit.trim().toLowerCase();
+        return cachedBuildCommit;
+      }
+    }
+  } catch {
+    // Fall through to source checkout lookup if available
+  }
+  try {
+    if (!fs.existsSync(new URL('../src/cli.ts', import.meta.url))) {
+      cachedBuildCommit = null;
+      return undefined;
+    }
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+    const dotGit = path.join(repoRoot, '.git');
+    if (!fs.existsSync(dotGit)) {
+      cachedBuildCommit = null;
+      return undefined;
+    }
+    let gitDir = dotGit;
+    if (fs.statSync(dotGit).isFile()) {
+      const pointer = fs.readFileSync(dotGit, 'utf8').trim();
+      const match = /^gitdir:\s*(.+)$/i.exec(pointer);
+      if (!match) {
+        cachedBuildCommit = null;
+        return undefined;
+      }
+      gitDir = path.resolve(repoRoot, match[1].trim());
+    }
+    const head = fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8').trim();
+    let sha: string | undefined;
+    if (/^[a-f0-9]{40}$/i.test(head)) {
+      sha = head;
+    } else if (head.startsWith('ref:')) {
+      const refName = head.slice(4).trim();
+      if (/^[A-Za-z0-9._/-]+$/.test(refName) && !refName.startsWith('/') && !refName.includes('..')) {
+        const candidateDirs = [gitDir];
+        const commonDirFile = path.join(gitDir, 'commondir');
+        if (fs.existsSync(commonDirFile)) {
+          const commonRel = fs.readFileSync(commonDirFile, 'utf8').trim();
+          if (commonRel) candidateDirs.push(path.resolve(gitDir, commonRel));
+        }
+        for (const dir of candidateDirs) {
+          const refFile = path.join(dir, refName);
+          if (fs.existsSync(refFile)) {
+            const refVal = fs.readFileSync(refFile, 'utf8').trim();
+            if (/^[a-f0-9]{40}$/i.test(refVal)) {
+              sha = refVal;
+              break;
+            }
+          }
+        }
+        if (!sha) {
+          for (const dir of candidateDirs) {
+            const packedPath = path.join(dir, 'packed-refs');
+            if (!fs.existsSync(packedPath)) continue;
+            const packed = fs.readFileSync(packedPath, 'utf8');
+            for (const line of packed.split(/\r?\n/)) {
+              if (!line || line.startsWith('#') || line.startsWith('^')) continue;
+              const [hash, name] = line.split(' ');
+              if (name === refName && /^[a-f0-9]{40}$/i.test(hash)) {
+                sha = hash;
+                break;
+              }
+            }
+            if (sha) break;
+          }
+        }
+      }
+    }
+    cachedBuildCommit = sha ? sha.slice(0, 7).toLowerCase() : null;
+    return cachedBuildCommit ?? undefined;
+  } catch {
+    cachedBuildCommit = null;
+    return undefined;
+  }
+}
+
+export function resolveFailoverPollMs(overrideMs?: number): number {
+  let candidate: number;
+  if (typeof overrideMs === 'number' && Number.isFinite(overrideMs)) {
+    candidate = overrideMs;
+  } else {
+    const raw = process.env.FOVEO_FAILOVER_POLL_MS?.trim();
+    if (!raw) return DEFAULT_FAILOVER_POLL_MS;
+    if (!/^\d+$/.test(raw)) return DEFAULT_FAILOVER_POLL_MS;
+    candidate = Number(raw);
+  }
+  if (!Number.isSafeInteger(candidate) || candidate <= 0) return DEFAULT_FAILOVER_POLL_MS;
+  return Math.max(MIN_FAILOVER_POLL_MS, Math.min(MAX_FAILOVER_POLL_MS, Math.floor(candidate)));
+}
 
 export function resolveBaseDir(overrideDir?: string): string {
   return overrideDir || process.env.FOVEO_DIR || process.env.FOVEO_HOME || path.join(os.homedir(), '.foveo');

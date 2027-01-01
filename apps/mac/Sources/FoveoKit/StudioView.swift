@@ -18,11 +18,14 @@ struct StudioView: View {
     }
     @State private var notice: Notice?
     private let version: String?
+    private let largeFiles: LargeFileNoticeStore
 
     init(index: LibraryIndex, selection: Set<URL> = [], state: StudioState? = nil,
-         activity: InboxActivity? = nil, setup: BridgeSetup? = nil, version: String? = AppVersion.current()) {
+         activity: InboxActivity? = nil, setup: BridgeSetup? = nil, version: String? = AppVersion.current(),
+         largeFiles: LargeFileNoticeStore? = nil) {
         self.index = index
         self.version = version
+        self.largeFiles = largeFiles ?? .shared
         _selection = State(initialValue: selection)
         _state = State(initialValue: state ?? StudioState())
         _activity = State(initialValue: activity ?? InboxActivity())
@@ -42,20 +45,27 @@ struct StudioView: View {
                     StudioRail(index: index, state: state, activity: activity, handsOn: hands.snapshot.enabled,
                                version: version) { notice = Notice(text: $0) }
                     Hairline(vertical: true)
-                    Group {
-                        switch state.page {
-                        case .inbox:
-                            StudioInbox(activity: activity, items: index.items, state: state)
-                        case .captures(let filter):
-                            CapturesPane(index: index, selection: $selection, filter: filter,
-                                         query: $state.query, activity: activity, state: state)
-                        case .hands:
-                            StudioHandsPane(model: hands)
-                        case .settings(let section):
-                            StudioSettingsPane(model: settings, setup: setup, section: section) {
-                                state.navigate(.settings($0))
+                    VStack(spacing: 0) {
+                        if largeFiles.isVisible {
+                            LargeFileBanner(store: largeFiles)
+                            Hairline()
+                        }
+                        Group {
+                            switch state.page {
+                            case .inbox:
+                                StudioInbox(activity: activity, items: index.items, state: state)
+                            case .captures(let filter):
+                                CapturesPane(index: index, selection: $selection, filter: filter,
+                                             query: $state.query, activity: activity, state: state)
+                            case .hands:
+                                StudioHandsPane(model: hands)
+                            case .settings(let section):
+                                StudioSettingsPane(model: settings, setup: setup, section: section) {
+                                    state.navigate(.settings($0))
+                                }
                             }
                         }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .background(MacChrome.window)

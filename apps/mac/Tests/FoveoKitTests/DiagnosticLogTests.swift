@@ -153,13 +153,13 @@ import Testing
 
         let report = DiagnosticLog.buildReport(
             logger: logger,
-            appVersion: "0.2.0",
+            appVersion: AppVersion.format(version: "0.2.0", build: "142", commit: "57b67ac"),
             bridgeAddress: "https://user:pass@hub.example:8443/path?token=REPORT_QUERY_SECRET#REPORT_FRAG_SECRET",
             hubVersion: "0.2.0",
             handsEnabled: true
         )
         #expect(report.contains("Foveo for Mac Diagnostics"))
-        #expect(report.contains("App: v0.2.0"))
+        #expect(report.contains("App: v0.2.0 (142 · 57b67ac)"))
         #expect(report.contains("Bridge: host=hub.example:8443, hub=v0.2.0"))
         #expect(report.contains("Hands: on"))
         #expect(report.contains("health.ok"))
@@ -171,5 +171,40 @@ import Testing
         DiagnosticLog.openLogsFolder()
         #expect(Outside.blocked.count == blockedBefore + 1)
         #expect(Outside.blocked.last == "finder")
+    }
+
+    @Test func suppressesDebugWritesByDefaultAndAllowsDebugWhenConfigured() throws {
+        let root = try makeTempDir("level")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        #expect(DiagnosticLog.Level.resolveMinimum(environment: [:]) == .info)
+        #expect(DiagnosticLog.Level.resolveMinimum(environment: ["FOVEO_LOG_LEVEL": "debug"]) == .debug)
+        #expect(DiagnosticLog.Level.resolveMinimum(environment: ["FOVEO_LOG_LEVEL": "WARN"]) == .warn)
+        #expect(DiagnosticLog.Level.resolveMinimum(environment: ["FOVEO_LOG_LEVEL": "bogus"]) == .info)
+
+        let infoLogger = DiagnosticFileLogger(
+            directory: root.appendingPathComponent("info-logs", isDirectory: true),
+            minimumLevel: .info
+        )
+        infoLogger.write(level: "debug", subsystem: "bridge", event: "health.ok")
+        infoLogger.write(level: "info", subsystem: "app", event: "launch", fields: ["version": "0.2.0", "build": "142", "commit": "57b67ac"])
+        infoLogger.flush()
+
+        let infoLines = infoLogger.recentLines()
+        #expect(infoLines.count == 1)
+        #expect(infoLines[0].contains("\"event\":\"launch\""))
+        #expect(infoLines[0].contains("\"build\":\"142\""))
+        #expect(infoLines[0].contains("\"commit\":\"57b67ac\""))
+
+        let debugLogger = DiagnosticFileLogger(
+            directory: root.appendingPathComponent("debug-logs", isDirectory: true),
+            minimumLevel: .debug
+        )
+        debugLogger.write(level: "debug", subsystem: "bridge", event: "health.ok")
+        debugLogger.flush()
+
+        let debugLines = debugLogger.recentLines()
+        #expect(debugLines.count == 1)
+        #expect(debugLines[0].contains("\"event\":\"health.ok\""))
     }
 }
