@@ -2,7 +2,10 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { test, expect } from '@playwright/test';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import {
+  MCP_CLI_PATH,
   MINIMAL_PNG_DATA_URL,
   getFreePort,
   launchChromiumWithExtension,
@@ -216,7 +219,7 @@ test('bridge diagnostic logging records structured secret-safe events, rotates, 
       entries.some((e) => e.subsystem === subsystem && e.event === event && (!pred || pred(e)));
 
     expect(hasEvent('bridge', 'start.owner')).toBe(true);
-    expect(hasEvent('lifecycle', 'daemon.start')).toBe(true);
+    expect(hasEvent('lifecycle', 'daemon.start', (e) => typeof e.version === 'string' && /^[a-f0-9]{7}$/.test(String(e.commit)))).toBe(true);
     expect(hasEvent('http', 'request', (e) => e.path === '/health' && e.status === 401)).toBe(true);
     expect(hasEvent('auth', 'unauthorized', (e) => e.path === '/health' && e.supplied === true)).toBe(true);
     expect(hasEvent('auth', 'origin_refused', (e) => e.path === '/health')).toBe(true);
@@ -284,7 +287,7 @@ test('bridge diagnostic logging records structured secret-safe events, rotates, 
       extraEnv: { FOVEO_LOG_MAX_BYTES: '1024' },
     });
     for (let i = 0; i < 35; i += 1) {
-      const res = await fetch(`${rotateDaemon.baseUrl}/health`, {
+      const res = await fetch(`${rotateDaemon.baseUrl}/targets`, {
         headers: { 'X-Foveo-Token': rotateDaemon.token },
       });
       expect(res.status).toBe(200);
@@ -304,6 +307,220 @@ test('bridge diagnostic logging records structured secret-safe events, rotates, 
     await daemon?.stop();
     await unwritableDaemon?.stop();
     await rotateDaemon?.stop();
+    await webhook.close();
+    removeDirSafe(temp);
+  }
+});
+
+test('bridge.log suppresses routine probes by default, keeps failures and real events, and restores probes with FOVEO_LOG_LEVEL=debug', async () => {
+  const temp = makeTempDir('fvo-diag-level-');
+  const defaultStoreDir = path.join(temp, 'default-store');
+  const debugStoreDir = path.join(temp, 'debug-store');
+  const stdioStoreDir = path.join(temp, 'stdio-store');
+  const webhook = await startTargetsWebhook();
+  const extOrigin = 'chrome-extension://abcdefghijklmnopabcdefghijklmnop';
+
+  let defaultDaemon: Awaited<ReturnType<typeof startBuiltDaemon>> | undefined;
+  let debugDaemon: Awaited<ReturnType<typeof startBuiltDaemon>> | undefined;
+  let stdioClient: Client | undefined;
+
+  try {
+    // Enable Hands on both stores so we can exercise 204 /v1/hands/executor/poll cleanly
+    for (const dir of [defaultStoreDir, debugStoreDir]) {
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(path.join(dir, 'hands.json'), JSON.stringify({ enabled: true }), { mode: 0o600 });
+    }
+
+    defaultDaemon = await startBuiltDaemon({
+      homeDir: temp,
+      storeDir: defaultStoreDir,
+      port: await getFreePort(),
+      targetsUrl: webhook.url,
+    });
+
+    // Mint an executor token so we can trigger real 204 /v1/hands/executor/poll (long-poll closed cleanly by switching Hands off/on or waiting? Better: use a fast AbortSignal or check with short poll?)
+    const tokenRes = await fetch(`${defaultDaemon.baseUrl}/v1/hands/tokens`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${defaultDaemon.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scopes: ['hands:executor'], surface: 'mac', label: 'probe-test' }),
+    });
+    expect(tokenRes.status).toBe(201);
+    const { token: execToken } = (await tokenRes.json()) as { token: string };
+
+    // Fire repeated routine probes that previously flooded bridge.log
+    for (let i = 0; i < 10; i += 1) {
+      const idRes = await fetch(`${defaultDaemon.baseUrl}/identify?challenge=0123456789abcdef0123456789abcdef&probe=1`);
+      expect(idRes.status).toBe(200);
+      const idPlainRes = await fetch(`${defaultDaemon.baseUrl}/identify?challenge=fedcba9876543210fedcba9876543210`);
+      expect(idPlainRes.status).toBe(200);
+      const healthRes = await fetch(`${defaultDaemon.baseUrl}/health`, {
+        headers: { 'X-Foveo-Token': defaultDaemon.token },
+      });
+      expect(healthRes.status).toBe(200);
+      const optRes = await fetch(`${defaultDaemon.baseUrl}/pins`, {
+        method: 'OPTIONS',
+        headers: { Origin: extOrigin },
+      });
+      expect(optRes.status).toBe(204);
+    }
+
+    // Trigger a real 204 /v1/hands/executor/poll by opening a second poll for the same surface (which displaces the first with 204)
+    const firstPoll = fetch(`${defaultDaemon.baseUrl}/v1/hands/executor/poll?surface=mac&label=probe-test`, {
+      headers: { Authorization: `Bearer ${execToken}` },
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    const secondPollController = new AbortController();
+    const secondPoll = fetch(`${defaultDaemon.baseUrl}/v1/hands/executor/poll?surface=mac&label=probe-test`, {
+      headers: { Authorization: `Bearer ${execToken}` },
+      signal: secondPollController.signal,
+    }).catch(() => undefined);
+    const displaced = await firstPoll;
+    expect(displaced.status).toBe(204);
+    secondPollController.abort();
+    await secondPoll;
+
+    // Trigger failed /identify probes (400 invalid challenge, 403 bad origin) and real /targets, /pair/code, /pins+dispatch
+    const badChallenge = await fetch(`${defaultDaemon.baseUrl}/identify?challenge=short`);
+    expect(badChallenge.status).toBe(400);
+    const badOriginIdentify = await fetch(`${defaultDaemon.baseUrl}/identify?challenge=0123456789abcdef0123456789abcdef`, {
+      headers: { Origin: 'https://evil.example' },
+    });
+    expect(badOriginIdentify.status).toBe(403);
+
+    const targetsRes = await fetch(`${defaultDaemon.baseUrl}/targets`, {
+      headers: { 'X-Foveo-Token': defaultDaemon.token },
+    });
+    expect(targetsRes.status).toBe(200);
+
+    const pairRes = await fetch(`${defaultDaemon.baseUrl}/pair/code`, {
+      method: 'POST',
+      headers: { 'X-Foveo-Token': defaultDaemon.token, 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    expect(pairRes.status).toBe(200);
+
+    const pinRes = await fetch(`${defaultDaemon.baseUrl}/pins`, {
+      method: 'POST',
+      headers: { 'X-Foveo-Token': defaultDaemon.token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        source: 'browser',
+        url: 'https://example.test/app',
+        title: 'Test Page',
+        viewport: { width: 1280, height: 800, dpr: 1 },
+        screenshotDataUrl: MINIMAL_PNG_DATA_URL,
+        targetId: 'target-1',
+        pins: [
+          {
+            number: 1,
+            note: 'Check spacing',
+            element: {
+              selector: '#cta-btn',
+              tag: 'button',
+              classes: [],
+              text: 'Save',
+              outerHtml: '<button id="cta-btn">Save</button>',
+              boundingBox: { x: 10, y: 10, width: 100, height: 30 },
+              computedStyles: {},
+            },
+          },
+        ],
+      }),
+    });
+    expect(pinRes.status).toBe(201);
+
+    const defaultEntries = fs
+      .readFileSync(path.join(defaultStoreDir, 'logs', 'bridge.log'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+
+    // No debug entries and no successful probe http.request lines under default FOVEO_LOG_LEVEL=info
+    expect(defaultEntries.some((e) => e.level === 'debug')).toBe(false);
+    expect(defaultEntries.some((e) => e.subsystem === 'http' && e.path === '/identify' && e.status === 200)).toBe(false);
+    expect(defaultEntries.some((e) => e.subsystem === 'http' && e.path === '/health' && e.status === 200)).toBe(false);
+    expect(defaultEntries.some((e) => e.subsystem === 'http' && e.method === 'OPTIONS' && e.status === 204)).toBe(false);
+    expect(defaultEntries.some((e) => e.subsystem === 'http' && e.path === '/v1/hands/executor/poll' && e.status === 204)).toBe(false);
+
+    // Failed /identify probes and real /targets, /pair, /dispatch events MUST still be logged
+    expect(defaultEntries.some((e) => e.subsystem === 'http' && e.path === '/identify' && e.status === 400 && e.level === 'warn')).toBe(true);
+    expect(defaultEntries.some((e) => e.subsystem === 'http' && e.path === '/identify' && e.status === 403 && e.level === 'warn')).toBe(true);
+    expect(defaultEntries.some((e) => e.subsystem === 'targets' && e.event === 'fetch.ok')).toBe(true);
+    expect(defaultEntries.some((e) => e.subsystem === 'dispatch' && e.event === 'post.ok')).toBe(true);
+    expect(defaultEntries.some((e) => e.subsystem === 'pairing' && e.event === 'code.created')).toBe(true);
+
+    // Now verify FOVEO_LOG_LEVEL=debug restores debug probe logging when explicitly requested
+    debugDaemon = await startBuiltDaemon({
+      homeDir: temp,
+      storeDir: debugStoreDir,
+      port: await getFreePort(),
+      extraEnv: { FOVEO_LOG_LEVEL: 'debug' },
+    });
+    const dbgTokenRes = await fetch(`${debugDaemon.baseUrl}/v1/hands/tokens`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${debugDaemon.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scopes: ['hands:executor'], surface: 'mac', label: 'debug-probe' }),
+    });
+    expect(dbgTokenRes.status).toBe(201);
+    const { token: dbgExecToken } = (await dbgTokenRes.json()) as { token: string };
+
+    expect((await fetch(`${debugDaemon.baseUrl}/identify?challenge=0123456789abcdef0123456789abcdef&probe=1`)).status).toBe(200);
+    expect((await fetch(`${debugDaemon.baseUrl}/health`, { headers: { 'X-Foveo-Token': debugDaemon.token } })).status).toBe(200);
+    expect((await fetch(`${debugDaemon.baseUrl}/pins`, { method: 'OPTIONS', headers: { Origin: extOrigin } })).status).toBe(204);
+
+    const dbgFirst = fetch(`${debugDaemon.baseUrl}/v1/hands/executor/poll?surface=mac&label=debug-probe`, {
+      headers: { Authorization: `Bearer ${dbgExecToken}` },
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    const dbgSecondCtrl = new AbortController();
+    const dbgSecond = fetch(`${debugDaemon.baseUrl}/v1/hands/executor/poll?surface=mac&label=debug-probe`, {
+      headers: { Authorization: `Bearer ${dbgExecToken}` },
+      signal: dbgSecondCtrl.signal,
+    }).catch(() => undefined);
+    expect((await dbgFirst).status).toBe(204);
+    dbgSecondCtrl.abort();
+    await dbgSecond;
+
+    const debugEntries = fs
+      .readFileSync(path.join(debugStoreDir, 'logs', 'bridge.log'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+
+    expect(debugEntries.some((e) => e.level === 'debug' && e.path === '/identify' && e.status === 200)).toBe(true);
+    expect(debugEntries.some((e) => e.level === 'debug' && e.path === '/health' && e.status === 200)).toBe(true);
+    expect(debugEntries.some((e) => e.level === 'debug' && e.method === 'OPTIONS' && e.status === 204)).toBe(true);
+    expect(debugEntries.some((e) => e.level === 'debug' && e.path === '/v1/hands/executor/poll' && e.status === 204)).toBe(true);
+
+    // Also verify stdio.start logs version and short git commit
+    const stdioPort = await getFreePort();
+    stdioClient = new Client({ name: 'diag-stdio-test', version: '1.0.0' });
+    await stdioClient.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: [MCP_CLI_PATH, '--port', String(stdioPort)],
+        env: { ...process.env, HOME: temp, FOVEO_DIR: stdioStoreDir, FOVEO_PORT: String(stdioPort) },
+        stderr: 'pipe',
+      }),
+    );
+    await expect.poll(() => fs.existsSync(path.join(stdioStoreDir, 'logs', 'bridge.log'))).toBe(true);
+    const stdioEntries = fs
+      .readFileSync(path.join(stdioStoreDir, 'logs', 'bridge.log'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(
+      stdioEntries.some(
+        (e) =>
+          e.subsystem === 'lifecycle' &&
+          e.event === 'stdio.start' &&
+          typeof e.version === 'string' &&
+          /^[a-f0-9]{7}$/.test(String(e.commit)),
+      ),
+    ).toBe(true);
+  } finally {
+    await stdioClient?.close().catch(() => {});
+    await defaultDaemon?.stop();
+    await debugDaemon?.stop();
     await webhook.close();
     removeDirSafe(temp);
   }
