@@ -191,10 +191,16 @@ test('Chrome Web Store release kit and npm tarball pass packaging and CLI smoke 
     npm(['install', tgzPath, '--ignore-scripts', '--no-audit', '--no-fund'], consumer, temp);
 
     const installedPkgDir = path.join(consumer, 'node_modules', 'foveo');
-    for (const requiredFile of ['package.json', 'README.md', 'LICENSE', 'SKILL.md', 'hands/hands.schema.json', 'dist/cli.js', 'dist/index.js']) {
+    for (const requiredFile of ['package.json', 'README.md', 'LICENSE', 'SKILL.md', 'hands/hands.schema.json', 'dist/cli.js', 'dist/index.js', 'dist/build-info.json']) {
       expect(fs.existsSync(path.join(installedPkgDir, requiredFile))).toBe(true);
     }
     expect(fs.existsSync(path.join(installedPkgDir, 'src'))).toBe(false);
+    const stampedCommit = (JSON.parse(fs.readFileSync(path.join(installedPkgDir, 'dist', 'build-info.json'), 'utf8')) as { commit?: string }).commit;
+    expect(stampedCommit).toMatch(/^[a-f0-9]{7}$/);
+
+    // Place a decoy .git in the consuming project so we prove the published package reports Foveo's stamped commit, not the consumer's.
+    fs.mkdirSync(path.join(consumer, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(consumer, '.git', 'HEAD'), '000000000000000000000000000000000000dead\n');
 
     const binCli = path.join(installedPkgDir, 'dist', 'cli.js');
     // A consumer's plain pipe: no colour forced by the test runner.
@@ -247,8 +253,33 @@ test('Chrome Web Store release kit and npm tarball pass packaging and CLI smoke 
       const { token } = JSON.parse(fs.readFileSync(path.join(env.FOVEO_DIR, 'config.json'), 'utf8'));
       const health = await fetch(`http://127.0.0.1:${port}/health`, { headers: { 'X-Foveo-Token': token } });
       expect(await health.json()).toMatchObject({ ok: true, service: 'foveo', version, port });
+
+      const stdioLogPath = path.join(env.FOVEO_DIR, 'logs', 'bridge.log');
+      const stdioEntries = fs.readFileSync(stdioLogPath, 'utf8').trim().split('\n').map(line => JSON.parse(line) as Record<string, unknown>);
+      expect(stdioEntries.some(e => e.subsystem === 'lifecycle' && e.event === 'stdio.start' && e.version === version && e.commit === stampedCommit)).toBe(true);
     } finally {
       await client.close();
+    }
+
+    // Also verify the published daemon path logs Foveo's stamped commit (not the consumer project's .git).
+    const daemonPort = await getFreePort();
+    const daemonDir = path.join(consumer, '.foveo-daemon');
+    const daemonEnv = { ...env, FOVEO_DIR: daemonDir, FOVEO_PORT: String(daemonPort) };
+    const daemonProc = spawn(process.execPath, [binCli, '--daemon', '--port', String(daemonPort)], {
+      cwd: consumer,
+      env: daemonEnv,
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    let daemonStderr = '';
+    daemonProc.stderr!.on('data', (chunk: Buffer) => { daemonStderr += chunk.toString(); });
+    try {
+      await expect.poll(() => daemonStderr, { timeout: 10_000 }).toContain('Daemon listening');
+      const daemonLogPath = path.join(daemonDir, 'logs', 'bridge.log');
+      const daemonEntries = fs.readFileSync(daemonLogPath, 'utf8').trim().split('\n').map(line => JSON.parse(line) as Record<string, unknown>);
+      expect(daemonEntries.some(e => e.subsystem === 'lifecycle' && e.event === 'daemon.start' && e.version === version && e.commit === stampedCommit)).toBe(true);
+    } finally {
+      daemonProc.kill('SIGTERM');
+      await once(daemonProc, 'exit').catch(() => {});
     }
   } finally {
     removeDirSafe(temp);

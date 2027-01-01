@@ -33,7 +33,7 @@
   },
   "homepage": "https://usefoveo.com",
   "scripts": {
-    "build": "tsc -p tsconfig.json && node -e \"require('node:fs').chmodSync('dist/cli.js', 0o755)\"",
+    "build": "tsc -p tsconfig.json && node scripts/postbuild.mjs",
     "start": "node dist/cli.js"
   },
   "dependencies": {

@@ -16,10 +16,30 @@ const MAX_FAILOVER_POLL_MS = 60_000;
 
 let cachedBuildCommit: string | null | undefined;
 
-/** Reads the short git commit once from `.git/HEAD` when running from a source checkout (no subprocesses). */
+/**
+ * Returns the short Foveo git commit once per process (zero subprocesses):
+ * 1. Prefers `dist/build-info.json` stamped when building the package (so published npm installs report Foveo's commit).
+ * 2. Falls back to Foveo's own `.git/HEAD` only inside a Foveo source checkout (never reads a consuming project's `.git`).
+ */
 export function resolveBuildCommit(): string | undefined {
   if (cachedBuildCommit !== undefined) return cachedBuildCommit ?? undefined;
   try {
+    const buildInfoPath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'build-info.json');
+    if (fs.existsSync(buildInfoPath)) {
+      const parsed = JSON.parse(fs.readFileSync(buildInfoPath, 'utf8')) as { commit?: unknown };
+      if (typeof parsed.commit === 'string' && /^[a-f0-9]{7,12}$/i.test(parsed.commit.trim())) {
+        cachedBuildCommit = parsed.commit.trim().toLowerCase();
+        return cachedBuildCommit;
+      }
+    }
+  } catch {
+    // Fall through to source checkout lookup if available
+  }
+  try {
+    if (!fs.existsSync(new URL('../src/cli.ts', import.meta.url))) {
+      cachedBuildCommit = null;
+      return undefined;
+    }
     const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
     const dotGit = path.join(repoRoot, '.git');
     if (!fs.existsSync(dotGit)) {

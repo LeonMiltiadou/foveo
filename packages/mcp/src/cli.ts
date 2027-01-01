@@ -83,6 +83,7 @@ function printHelp(): void {
       '  FOVEO_TARGETS_TOKEN       Optional Bearer token sent to the targets webhook',
       '  FOVEO_RETENTION_DAYS      Days to retain batches before auto-archive/prune (default: 7, 0 disables)',
       '  FOVEO_LOG_LEVEL           Diagnostic log level: debug, info, warn, error (default: info)',
+      '  FOVEO_FAILOVER_POLL_MS    Idle owner-probe interval in ms for shared stdio clients (default: 10000)',
       '',
     ].join('\n'),
   );
@@ -703,6 +704,7 @@ async function main(): Promise<void> {
   let clientInfo: { name: string; version: string } | undefined;
   let shared: Promise<Client> | undefined;
   let sharedFailed = false;
+  let fastReconnectPending = false;
   let shuttingDown = false;
   let promoting: Promise<void> | undefined;
   let failoverTimer: ReturnType<typeof setTimeout> | undefined;
@@ -739,12 +741,17 @@ async function main(): Promise<void> {
         }),
       )
       .then(() => {
+        fastReconnectPending = false;
         logger.info('lifecycle', 'stdio.shared_connected', { port });
         return client;
       });
     void shared.catch(() => {
       sharedFailed = true;
       logger.warn('lifecycle', 'stdio.shared_failed', { port });
+      if (!shuttingDown && currentBridge.mode !== 'owner' && !fastReconnectPending) {
+        fastReconnectPending = true;
+        watchOwner(Math.min(250, failoverPollMs));
+      }
     });
   };
 
@@ -757,6 +764,7 @@ async function main(): Promise<void> {
       if (alive) {
         // Another bridge has the port now: it doesn't know this session yet.
         const moved = alive !== currentBridge.id;
+        if (moved) fastReconnectPending = false;
         currentBridge = { ...currentBridge, mode: 'shared', id: alive };
         if (sharedFailed || moved) connectSharedClient();
         return;

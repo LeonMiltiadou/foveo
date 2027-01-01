@@ -235,3 +235,5 @@ Only a token made for the Mac can connect as the Mac: `foveo hands token create 
 - `FOVEO_TARGETS_URL`: optional targets/dispatch webhook base URL
 - `FOVEO_TARGETS_TOKEN`: optional Bearer token sent to the targets webhook
 - `FOVEO_RETENTION_DAYS`: automatic inbox retention window in days (default: `7`, `0` disables auto-pruning)
+- `FOVEO_LOG_LEVEL`: minimum diagnostic log level written to `logs/bridge.log` (`debug`, `info`, `warn`, `error`; default: `info`, which suppresses routine probe traffic such as successful `/identify`, `/health`, `OPTIONS`, and `204 /v1/hands/executor/poll` requests)
+- `FOVEO_FAILOVER_POLL_MS`: background owner-probe interval in milliseconds for idle shared stdio MCP clients (default: `10000`, clamped to `200`–`60000`; jitter is added above `2000`, while tool calls still reprobe immediately on demand)
