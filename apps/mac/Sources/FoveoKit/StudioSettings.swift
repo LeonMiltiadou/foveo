@@ -390,7 +390,7 @@ struct SettingsContent: View {
     }
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.0"
+        AppVersion.display() ?? AppVersion.current() ?? "0.2.0"
     }
 
     private func displayPath(_ url: URL) -> String {

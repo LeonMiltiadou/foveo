@@ -84,10 +84,22 @@ struct StudioUpgradeTests {
         let folder = try TempFolder()
         let app = folder.url.appendingPathComponent("Probe.app/Contents", isDirectory: true)
         try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
-        let plist: NSDictionary = ["CFBundleShortVersionString": "0.2.0", "CFBundleIdentifier": "probe.\(UUID().uuidString)"]
+        let plist: NSDictionary = [
+            "CFBundleShortVersionString": "0.2.0",
+            "CFBundleVersion": "142",
+            "FoveoGitCommit": "57b67ac",
+            "CFBundleIdentifier": "probe.\(UUID().uuidString)",
+        ]
         #expect(plist.write(to: app.appendingPathComponent("Info.plist"), atomically: true))
         let bundle = try #require(Bundle(url: folder.url.appendingPathComponent("Probe.app")))
         #expect(AppVersion.current(bundle) == "0.2.0")
+        #expect(AppVersion.build(bundle) == "142")
+        #expect(AppVersion.commit(bundle) == "57b67ac")
+        #expect(AppVersion.display(bundle) == "0.2.0 (142 · 57b67ac)")
+        #expect(AppVersion.format(version: "0.2.0", build: "142", commit: nil) == "0.2.0 (142)")
+        #expect(AppVersion.format(version: "0.2.0", build: "142", commit: "57b67ac-dirty") == "0.2.0 (142 · 57b67ac-dirty)")
+        #expect(AppVersion.format(version: "0.2.0", build: nil, commit: nil) == "0.2.0")
+        #expect(AppVersion.format(version: nil, build: "142", commit: "57b67ac") == nil)
     }
 
     @Test func topOfTodayIsFeaturedOnlyWhenItEarnsIt() throws {

@@ -19,6 +19,7 @@ enum DefaultsKey {
     static let stackRecent = "stack.recent"
     static let settingsTab = "settings.tab"
     static let dockVisibility = "dockVisibility"
+    static let dismissedLargeFiles = "largeFileNotice.dismissed"
 
     /// Where we keep a system setting's value from before Foveo first changed it.
     static func original(_ name: String) -> String { "original.\(name)" }

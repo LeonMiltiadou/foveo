@@ -456,6 +456,13 @@ class HttpError extends Error {
   }
 }
 
+function isRoutineHttpProbe(method: string, pathname: string, status: number): boolean {
+  if (method === 'OPTIONS' && status === 204) return true;
+  if (method === 'GET' && status === 200 && (pathname === '/identify' || pathname === '/health')) return true;
+  if (method === 'GET' && status === 204 && pathname === '/v1/hands/executor/poll') return true;
+  return false;
+}
+
 export interface BridgeServerContext {
   server: http.Server;
   pairing: PairingManager;
@@ -512,7 +519,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
         ? 'error'
         : status >= 400
           ? 'warn'
-          : status === 204 && safePath === '/v1/hands/executor/poll'
+          : isRoutineHttpProbe(method, safePath, status)
             ? 'debug'
             : 'info';
       logger.write(level, 'http', 'request', {
@@ -547,6 +554,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
         sendJson(res, 400, { ok: false, error: 'Invalid challenge' }, origin);
         return;
       }
+      const skipTailscaleCheck = reqUrl.searchParams.get('probe') === '1' && isLocalRequest(req);
       sendJson(
         res,
         200,
@@ -556,7 +564,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
           version: SERVER_VERSION,
           bridge: bridgeId,
           proof: computeIdentifyProof(token, challenge),
-          tailscalePair: await offersTailscalePair(req, actualPort),
+          tailscalePair: skipTailscaleCheck ? false : await offersTailscalePair(req, actualPort),
         },
         origin,
       );
@@ -1226,7 +1234,7 @@ export async function probeExistingBridge(host: string, port: number, token: str
       {
         host,
         port,
-        path: `/identify?challenge=${encodeURIComponent(challenge)}`,
+        path: `/identify?challenge=${encodeURIComponent(challenge)}&probe=1`,
         method: 'GET',
         signal: AbortSignal.timeout(timeoutMs),
       },

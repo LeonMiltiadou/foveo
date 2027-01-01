@@ -616,6 +616,7 @@ test('shared stdio session promotes to bridge owner when the original owner exit
     ...process.env,
     FOVEO_DIR: storeDir,
     FOVEO_PORT: String(port),
+    FOVEO_FAILOVER_POLL_MS: '500',
   };
 
   const client1 = new Client({ name: 'owner-window', version: '1.0.0' });
@@ -843,7 +844,7 @@ test('an agent session never shows its token to a stranger that takes the port f
   const temp = makeTempDir('fvo-replaced-');
   const storeDir = path.join(temp, 'store');
   const port = await getFreePort();
-  const env = { ...process.env, FOVEO_DIR: storeDir, FOVEO_PORT: String(port) };
+  const env = { ...process.env, FOVEO_DIR: storeDir, FOVEO_PORT: String(port), FOVEO_FAILOVER_POLL_MS: '500' };
   const heard: string[] = [];
   const stranger = http.createServer((req, res) => {
     heard.push(JSON.stringify([req.url, req.headers]));

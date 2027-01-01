@@ -53,10 +53,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private static let welcomeDelay: TimeInterval = 0.4
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        DiagnosticLog.info("app", "launch", [
+        var launchFields: [String: DiagnosticValue] = [
             "dev": .bool(dev),
             "version": .string(AppVersion.current() ?? "unknown"),
-        ])
+        ]
+        if let build = AppVersion.build() { launchFields["build"] = .string(build) }
+        if let commit = AppVersion.commit() { launchFields["commit"] = .string(commit) }
+        DiagnosticLog.info("app", "launch", launchFields)
         for step in LaunchStep.plan(dev: dev) {
             run(step)
             ranSteps.append(step)

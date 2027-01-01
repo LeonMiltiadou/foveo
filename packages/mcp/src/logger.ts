@@ -8,6 +8,13 @@ export type LogFields = Record<string, LogFieldValue>;
 
 export const DEFAULT_LOG_MAX_BYTES = 2 * 1024 * 1024;
 export const DEFAULT_LOG_MAX_FILES = 3;
+export const DEFAULT_LOG_LEVEL: LogLevel = 'info';
+const LOG_LEVEL_WEIGHT: Record<LogLevel, number> = {
+  debug: 10,
+  info: 20,
+  warn: 30,
+  error: 40,
+};
 const MIN_LOG_MAX_BYTES = 512;
 const MAX_LOG_MAX_BYTES = 50 * 1024 * 1024;
 const MAX_FIELD_STRING_LEN = 160;
@@ -39,6 +46,15 @@ export function getLogPaths(baseDir: string): LogPaths {
     logsDir,
     logPath: path.join(logsDir, 'bridge.log'),
   };
+}
+
+export function resolveLogLevel(overrideLevel?: LogLevel): LogLevel {
+  if (overrideLevel && overrideLevel in LOG_LEVEL_WEIGHT) return overrideLevel;
+  const raw = process.env.FOVEO_LOG_LEVEL?.trim().toLowerCase();
+  if (raw === 'debug' || raw === 'info' || raw === 'warn' || raw === 'error') {
+    return raw;
+  }
+  return DEFAULT_LOG_LEVEL;
 }
 
 export function resolveLogMaxBytes(overrideBytes?: number): number {
@@ -127,11 +143,13 @@ export interface DiagnosticLoggerOptions {
   baseDir: string;
   maxBytes?: number;
   maxFiles?: number;
+  minLevel?: LogLevel;
 }
 
 export class DiagnosticLogger {
   readonly logsDir: string;
   readonly logPath: string;
+  readonly minLevel: LogLevel;
   private readonly maxBytes: number;
   private readonly maxFiles: number;
   private dirReady = false;
@@ -140,6 +158,7 @@ export class DiagnosticLogger {
     const paths = getLogPaths(options.baseDir);
     this.logsDir = paths.logsDir;
     this.logPath = paths.logPath;
+    this.minLevel = resolveLogLevel(options.minLevel);
     this.maxBytes = resolveLogMaxBytes(options.maxBytes);
     this.maxFiles =
       typeof options.maxFiles === 'number' && Number.isInteger(options.maxFiles) && options.maxFiles >= 1
@@ -164,6 +183,7 @@ export class DiagnosticLogger {
   }
 
   write(level: LogLevel, subsystem: string, event: string, fields?: LogFields): void {
+    if (LOG_LEVEL_WEIGHT[level] < LOG_LEVEL_WEIGHT[this.minLevel]) return;
     try {
       const record = {
         ts: new Date().toISOString(),
@@ -270,11 +290,15 @@ export class DiagnosticLogger {
   }
 }
 
-export function createDiagnosticLogger(baseDir: string, options?: { maxBytes?: number; maxFiles?: number }): DiagnosticLogger {
+export function createDiagnosticLogger(
+  baseDir: string,
+  options?: { maxBytes?: number; maxFiles?: number; minLevel?: LogLevel },
+): DiagnosticLogger {
   return new DiagnosticLogger({
     baseDir,
     maxBytes: options?.maxBytes,
     maxFiles: options?.maxFiles,
+    minLevel: options?.minLevel,
   });
 }
 

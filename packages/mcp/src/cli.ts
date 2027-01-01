@@ -12,6 +12,8 @@ import {
   getRuntimePaths,
   readValidConfig,
   loadOrCreateConfig,
+  resolveBuildCommit,
+  resolveFailoverPollMs,
   resolvePort,
   resolveTargetsToken,
   resolveTargetsUrl,
@@ -80,6 +82,7 @@ function printHelp(): void {
       '  FOVEO_TARGETS_URL         Optional orchestrator/IDE targets webhook base URL',
       '  FOVEO_TARGETS_TOKEN       Optional Bearer token sent to the targets webhook',
       '  FOVEO_RETENTION_DAYS      Days to retain batches before auto-archive/prune (default: 7, 0 disables)',
+      '  FOVEO_LOG_LEVEL           Diagnostic log level: debug, info, warn, error (default: info)',
       '',
     ].join('\n'),
   );
@@ -309,8 +312,11 @@ async function runDaemon(options: {
     process.exit(1);
   }
 
+  const buildCommit = resolveBuildCommit();
   logger.info('lifecycle', 'daemon.start', {
     port: bridge.port,
+    version: SERVER_VERSION,
+    ...(buildCommit ? { commit: buildCommit } : {}),
     publicMode: Boolean(options.publicUrl),
     targetsEnabled: Boolean(options.targetsUrl),
   });
@@ -672,7 +678,13 @@ async function main(): Promise<void> {
     logger,
   };
   let currentBridge: BridgeHandle = await startBridge(bridgeOptions);
-  logger.info('lifecycle', 'stdio.start', { mode: currentBridge.mode, port: currentBridge.port });
+  const buildCommit = resolveBuildCommit();
+  logger.info('lifecycle', 'stdio.start', {
+    mode: currentBridge.mode,
+    port: currentBridge.port,
+    version: SERVER_VERSION,
+    ...(buildCommit ? { commit: buildCommit } : {}),
+  });
 
   if (currentBridge.mode === 'owner') {
     process.stderr.write(`[foveo] Bridge listening on http://${currentBridge.host}:${currentBridge.port}\n`);
@@ -693,7 +705,18 @@ async function main(): Promise<void> {
   let sharedFailed = false;
   let shuttingDown = false;
   let promoting: Promise<void> | undefined;
-  let failoverTimer: ReturnType<typeof setInterval> | undefined;
+  let failoverTimer: ReturnType<typeof setTimeout> | undefined;
+  const failoverPollMs = resolveFailoverPollMs();
+  const clearFailoverTimer = () => {
+    if (failoverTimer) {
+      clearTimeout(failoverTimer);
+      failoverTimer = undefined;
+    }
+  };
+  const nextFailoverDelayMs = () => {
+    const jitterMax = failoverPollMs >= 2_000 ? Math.min(2_000, Math.round(failoverPollMs * 0.2)) : 0;
+    return failoverPollMs + (jitterMax > 0 ? Math.floor(Math.random() * jitterMax) : 0);
+  };
 
   const connectSharedClient = () => {
     if (!clientInfo) return;
@@ -702,7 +725,10 @@ async function main(): Promise<void> {
     const bridge = currentBridge.id;
     // Every request carries the token, a dropped stream's own reconnect included, so each asks first whether that same bridge still has the port.
     const toBridge = async (url: string | URL, init?: RequestInit) => {
-      if (!bridge || await probeExistingBridge(BRIDGE_HOST, port, config.token) !== bridge) throw new Error('The Foveo bridge has changed. Try again.');
+      if (!bridge || await probeExistingBridge(BRIDGE_HOST, port, config.token) !== bridge) {
+        sharedFailed = true;
+        throw new Error('The Foveo bridge has changed. Try again.');
+      }
       return await fetch(url, init);
     };
     shared = client
@@ -747,10 +773,7 @@ async function main(): Promise<void> {
         if (oldShared) {
           void oldShared.then((c) => c.close()).catch(() => {});
         }
-        if (failoverTimer) {
-          clearInterval(failoverTimer);
-          failoverTimer = undefined;
-        }
+        clearFailoverTimer();
         logger.info('lifecycle', 'stdio.promoted', { port: promoted.port });
         process.stderr.write(`[foveo] Promoted to bridge owner on http://${promoted.host}:${promoted.port}\n`);
       } else if (promoted.mode === 'shared') {
@@ -762,11 +785,21 @@ async function main(): Promise<void> {
     }
   };
 
-  const watchOwner = () => {
-    failoverTimer = setInterval(() => {
-      void tryPromoteToOwner();
-    }, 1500);
-    failoverTimer.unref?.();
+  const watchOwner = (initialDelayMs?: number) => {
+    clearFailoverTimer();
+    const scheduleNext = (delayMs: number) => {
+      if (shuttingDown || currentBridge.mode === 'owner') return;
+      failoverTimer = setTimeout(() => {
+        failoverTimer = undefined;
+        void tryPromoteToOwner().finally(() => {
+          if (!shuttingDown && currentBridge.mode !== 'owner') {
+            scheduleNext(nextFailoverDelayMs());
+          }
+        });
+      }, delayMs);
+      failoverTimer.unref?.();
+    };
+    scheduleNext(initialDelayMs ?? nextFailoverDelayMs());
   };
   if (currentBridge.mode !== 'owner') watchOwner();
 
@@ -779,7 +812,7 @@ async function main(): Promise<void> {
     await close().catch(() => {});
     logger.info('lifecycle', 'stdio.stepped_aside', { port: heldPort });
     process.stderr.write(`[foveo] Gave http://${host}:${heldPort} to a Foveo daemon\n`);
-    if (!shuttingDown) watchOwner();
+    if (!shuttingDown) watchOwner(Math.min(500, failoverPollMs));
   };
 
   const handlePairDevice: PairDevice = async (pairArgs) => {
@@ -812,6 +845,8 @@ async function main(): Promise<void> {
           ],
         };
       }
+      sharedFailed = true;
+      void tryPromoteToOwner();
       throw err;
     }
   };
@@ -827,8 +862,14 @@ async function main(): Promise<void> {
     const { hands } = currentBridge as BridgeHandle;
     if (hands) return await hands.callTool(name, handsArgs, agent);
     if (!shared) return { isError: true, content: [{ type: 'text', text: 'Start a Foveo bridge to use Hands.' }] };
-    const client = await shared;
-    return (await client.callTool({ name, arguments: handsArgs as Record<string, unknown> })) as CallToolResult;
+    try {
+      const client = await shared;
+      return (await client.callTool({ name, arguments: handsArgs as Record<string, unknown> })) as CallToolResult;
+    } catch (err) {
+      sharedFailed = true;
+      void tryPromoteToOwner();
+      throw err;
+    }
   }, () => handsToolsVisible(readPolicy(paths.baseDir).policy, !publicUrl), () => clientInfo?.name);
   const handsPolicyFile = handsPaths(paths.baseDir).policy;
   fs.watchFile(handsPolicyFile, { interval: 1000, persistent: false }, () => handsTools.sync());
@@ -850,10 +891,7 @@ async function main(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     logger.info('lifecycle', 'stdio.shutdown', { mode: currentBridge.mode, port: currentBridge.port });
-    if (failoverTimer) {
-      clearInterval(failoverTimer);
-      failoverTimer = undefined;
-    }
+    clearFailoverTimer();
     fs.unwatchFile(handsPolicyFile);
     if (shared) {
       await shared.then((c) => c.close()).catch(() => {});
